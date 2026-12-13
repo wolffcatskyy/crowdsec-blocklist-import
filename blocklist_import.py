@@ -186,6 +186,13 @@ class BlocklistSource:
     comment_char: Optional[str] = "#"
     extract_field: Optional[int] = None  # Field index (0-based) to extract from lines
     field_separator: Optional[str] = " "
+    # Range-table sources publish one network per row as separate start,
+    # end, and prefix-length columns (e.g. DShield block.txt:
+    # start<TAB>end<TAB>netmask<TAB>...). range_fields holds the 0-based
+    # column indices of those three values; the row is validated as a
+    # network and yielded as a CIDR. Built-in sources only; not
+    # expressible in FEEDS_FILE.
+    range_fields: Optional[tuple[int, int, int]] = None
     # Optional raw-line keep predicate, applied before comment/field handling
     # (built-in sources only; not expressible in FEEDS_FILE). Used for provider
     # metadata tiers such as the Avastel confidence column.
@@ -348,7 +355,9 @@ BLOCKLIST_SOURCES: list[BlocklistSource] = [
         license_note="ISC terms allow use protecting your own company network; resale prohibited; formal license is CC BY-NC-SA 4.0",
         url="https://www.dshield.org/block.txt",
         enabled_key="enable_dshield",
-        extract_field=0,
+        # block.txt rows are tab-delimited start/end/netmask/attacks/
+        # name/country/contact; import each row as its CIDR range.
+        range_fields=(0, 1, 2),
     ),
     BlocklistSource(
         name="CI Army",
@@ -441,7 +450,10 @@ BLOCKLIST_SOURCES: list[BlocklistSource] = [
         license_note="ISC terms allow use protecting your own company network; resale prohibited; formal license is CC BY-NC-SA 4.0",
         url="https://feeds.dshield.org/top10-2.txt",
         enabled_key="enable_dshield",
+        # top10-2.txt rows are IP<TAB>hostname with no header; the
+        # separator must be a tab or the hostname is parsed as a value.
         extract_field=0,
+        field_separator="\t",
     ),
     # Data-Shield IPv4 (duggytuxy) - opt-in per discussion #76. Distinct
     # from the SANS ISC "DShield" feeds above despite the similar name.
@@ -2210,6 +2222,44 @@ def parse_ip_or_network(value: str) -> tuple[Optional[str], Optional[str]]:
     return (None, None)
 
 
+def _extract_range_from_line(line: str, errors: dict[str, int], source: BlocklistSource) -> Generator[str, None, None]:
+    """
+    Extract one CIDR from a range-table row (see BlocklistSource.range_fields).
+
+    The start, end, and prefix-length columns must agree exactly: the
+    network address of start/prefix must be start and its broadcast
+    address must be end. A row that does not validate counts as one
+    parse error and yields nothing; start/end are never imported as
+    single IPs instead.
+    """
+    # Range tables are tab-delimited; fall back to any whitespace so a
+    # feed that switches delimiter still parses its leading columns.
+    parts = line.split("\t") if "\t" in line else line.split()
+    start_idx, end_idx, prefix_idx = source.range_fields
+    try:
+        start = ipaddress.ip_address(parts[start_idx].strip())
+        end = ipaddress.ip_address(parts[end_idx].strip())
+        prefix_text = parts[prefix_idx].strip()
+        if not prefix_text.isdigit():
+            raise ValueError(f"invalid prefix length: {prefix_text!r}")
+        prefix = int(prefix_text)
+        if start.version != end.version or prefix > start.max_prefixlen:
+            raise ValueError("range columns disagree")
+        network = ipaddress.ip_network(f"{start}/{prefix}", strict=False)
+        if network.network_address != start or network.broadcast_address != end:
+            raise ValueError("range columns disagree")
+    except (IndexError, ValueError):
+        errors[line] = errors.get(line, 0) + 1
+        return
+    # Reuse the shared validation so private/reserved ranges are
+    # filtered exactly like CIDRs from any other feed.
+    (parsed, error) = parse_ip_or_network(str(network))
+    if parsed:
+        yield parsed
+    if error:
+        errors[error] = errors.get(error, 0) + 1
+
+
 def extract_ips_from_line(original_line: str, errors: dict[str, int], source: BlocklistSource) -> Generator[str, None, None]:
     """
     Extract IP addresses/networks from a line of text.
@@ -2218,6 +2268,7 @@ def extract_ips_from_line(original_line: str, errors: dict[str, int], source: Bl
     - Plain IP: 1.2.3.4
     - CIDR: 1.2.3.0/24
     - Tabular: 1.2.3.4<tab>other_data
+    - Range table: 1.2.3.0<tab>1.2.3.255<tab>24<tab>... (range_fields sources)
     - URLs: http://177.70.102.228:8070/TmpFTP/01/Consulta/2019-03-13/info.zip
     - Commented: # comment
     """
@@ -2235,6 +2286,11 @@ def extract_ips_from_line(original_line: str, errors: dict[str, int], source: Bl
     # Remove inline comments
     if source.comment_char in line:
         line = line.split(source.comment_char)[0].strip()
+
+    # Range-table rows yield exactly one validated CIDR (or one error)
+    if source.range_fields is not None:
+        yield from _extract_range_from_line(line, errors, source)
+        return
 
     # Extract specific field if configured
     if source.extract_field is not None:

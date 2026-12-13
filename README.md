@@ -395,7 +395,7 @@ crowdsec-blocklist-import pulls from 32 threat intelligence sources:
 | **Emerging Threats** | Compromised IP detection | Threats |
 | **Binary Defense** | Malware, DoS, botnet IPs | Malware |
 | **Bruteforce Blocker** | SSH/RDP brute force attacks | Attacks |
-| **DShield** | Top attacking IPs (Internet Storm Center) | Threats |
+| **DShield** | Top attacking /24 networks and IPs (Internet Storm Center) | Network blocks |
 | **CI Army** | Bad reputation hosts | Threats |
 | **AbuseIPDB** | Reported malicious IPs (public mirror; direct API optional) | Threats |
 | **Cybercrime Tracker** | Cybercrime infrastructure | Malware |

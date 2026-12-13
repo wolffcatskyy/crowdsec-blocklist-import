@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 
 ### Fixed
 
+- **DShield feeds no longer flood parse errors** (#135) - `block.txt` rows are tab-delimited start/end/netmask tables, but the source was configured for space-separated field extraction, so every column was parsed as a candidate value: each run logged roughly a hundred parse errors from the two DShield feeds and imported a redundant single-IP decision for each range's end address alongside the range itself. DShield rows are now validated as start/end/netmask and imported as exactly the published CIDR (the top 20 attacking /24s), and DShield Top Attackers now splits its `IP<TAB>hostname` rows on the tab so hostnames are ignored. A range row whose columns disagree counts as one parse error and imports nothing. If you disabled `ENABLE_DSHIELD` because of the error noise, it is safe to re-enable.
+
 - **Existing-decisions fetch no longer OOMs at large decision counts** (#134) - `get_existing_ips()` and the bouncer fallback now stream-parse the `/v1/decisions` response one object at a time, keeping only `(value, duration)` pairs, instead of materializing the response text, every parsed decision dict, and the tuple list at once. Peak startup memory at 500,000 decisions drops from roughly 412 MiB to roughly 90 MiB in local measurement. The fetch ceiling is configurable via `EXISTING_DECISIONS_LIMIT` (default `500000`, unchanged); returning exactly that many decisions now logs a truncation warning instead of silently truncating the deduplication list.
 
 ### Removed
