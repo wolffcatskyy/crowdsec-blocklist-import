@@ -132,6 +132,7 @@ Controls import behavior, performance, and output formatting.
 | CROWDSEC_HEARTBEAT_INTERVAL | `60` | Machine heartbeat interval in seconds. 0 = disabled | `60`, `0` |
 | CONSOLIDATE_ALERTS | `false` | Combine all IPs into a single CrowdSec alert per run | `true`, `false` |
 | MAX_DECISIONS | `0` (`15000` with `PRESET=embedded`) | Cap total decisions (existing + new). 0 = unlimited. An explicit value always overrides the preset default | `50000`, `100000` |
+| EXISTING_DECISIONS_LIMIT | `500000` | Ceiling on existing decisions fetched at startup for deduplication. The response is stream-parsed, so peak startup memory scales with the kept `(value, duration)` pairs, not the full decision objects. Returning exactly this many decisions logs a truncation warning | `1000000` |
 
 ### Notes on Processing Configuration
 
@@ -141,6 +142,7 @@ Controls import behavior, performance, and output formatting.
 - **LOG_LEVEL:** `DEBUG` produces verbose output useful for troubleshooting; `WARN` and `ERROR` minimize output
 - **DRY_RUN:** Validates configuration and shows what would be imported without modifying decisions
 - **CONSOLIDATE_ALERTS:** When enabled, all IPs from all sources are sent in a single alert instead of one alert per source batch. This dramatically reduces alert count on the CrowdSec console, which is important for users on the free tier (500 alerts/month limit). Trade-off: per-source scenario tracking is replaced with a generic "all sources" label.
+- **EXISTING_DECISIONS_LIMIT:** Caps how many existing decisions are fetched for deduplication. If the fetch returns exactly this many, the deduplication list may be truncated and a warning is logged; decisions beyond the ceiling may be re-submitted. Raise it when your LAPI legitimately holds more. Invalid or non-positive values fall back to `500000` with a warning.
 - **MAX_DECISIONS:** When set to a value greater than 0, the importer checks the count of existing CrowdSec decisions and only submits enough new IPs to reach the cap. For example, with `MAX_DECISIONS=50000` and 40,000 existing decisions, only 10,000 new IPs will be imported. Useful for preventing ipset overflow on devices with hardware limits (e.g., UniFi firewalls). Set to `0` (default) for unlimited.
 
 ---
