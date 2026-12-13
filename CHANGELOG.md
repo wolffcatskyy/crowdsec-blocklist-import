@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 ---
 ## [Unreleased]
 
+### Fixed
+
+- **Existing-decisions fetch no longer OOMs at large decision counts** (#134) - `get_existing_ips()` and the bouncer fallback now stream-parse the `/v1/decisions` response one object at a time, keeping only `(value, duration)` pairs, instead of materializing the response text, every parsed decision dict, and the tuple list at once. Peak startup memory at 500,000 decisions drops from roughly 412 MiB to roughly 90 MiB in local measurement. The fetch ceiling is configurable via `EXISTING_DECISIONS_LIMIT` (default `500000`, unchanged); returning exactly that many decisions now logs a truncation warning instead of silently truncating the deduplication list.
+
 ### Removed
 
 - **URLhaus feed** - abuse.ch retired the URLhaus bulk downloads: every export (text, csv, json, and the /downloads/ index) now returns HTTP 410 Gone with no successor bulk URL, so the feed was silently importing zero entries (feed-health issue #126). The source, its confidence default, and the legacy import.sh fetch are removed. Feodo Tracker is unaffected and stays under `ENABLE_ABUSE_CH`. URLhaus data is now only available through the abuse.ch API with a per-user Auth-Key; restoring it as an opt-in keyed feed would be new work.

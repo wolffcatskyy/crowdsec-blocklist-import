@@ -20,6 +20,8 @@ Coverage:
 from __future__ import annotations
 
 from datetime import timedelta
+import json as jsonlib
+import tracemalloc
 import ipaddress
 import io
 import logging
@@ -93,6 +95,28 @@ def clean_env(monkeypatch):
     for k in keys_to_remove:
         monkeypatch.delenv(k, raising=False)
     yield monkeypatch
+
+
+
+def streaming_response(payload, status_code=200, chunk_size=None):
+    """Mock a streamed /v1/decisions response.
+
+    ``payload`` may be a Python object (JSON-encoded here), a str, or
+    bytes. ``chunk_size`` splits the encoded body into fixed-size byte
+    chunks so tests can exercise chunk-boundary parsing.
+    """
+    if isinstance(payload, (str, bytes)):
+        body = payload.encode() if isinstance(payload, str) else payload
+    else:
+        body = jsonlib.dumps(payload).encode()
+    if chunk_size:
+        chunks = [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)]
+    else:
+        chunks = [body] if body else []
+    return Mock(
+        status_code=status_code,
+        iter_content=Mock(return_value=iter(chunks)),
+    )
 
 
 @pytest.fixture()
@@ -1099,24 +1123,21 @@ class TestCrowdSecLAPITLS:
 
 class TestCrowdSecLAPIGetExistingIPs:
     def test_returns_ip_set(self, lapi, session_mock):
-        session_mock.get.return_value = Mock(
-            status_code=200,
-            json=Mock(return_value=[
-                {"value": "1.2.3.4"},
-                {"value": "5.6.7.8"},
-            ]),
-        )
+        session_mock.get.return_value = streaming_response([
+            {"value": "1.2.3.4"},
+            {"value": "5.6.7.8"},
+        ])
         existing = [i for i, _ in lapi.get_existing_ips()]
         assert "1.2.3.4" in existing
         assert "5.6.7.8" in existing
 
     def test_empty_decisions_list(self, lapi, session_mock):
-        session_mock.get.return_value = Mock(status_code=200, json=Mock(return_value=[]))
+        session_mock.get.return_value = streaming_response([])
         existing = lapi.get_existing_ips()
         assert existing == []
 
     def test_null_response_body(self, lapi, session_mock):
-        session_mock.get.return_value = Mock(status_code=200, json=Mock(return_value=None))
+        session_mock.get.return_value = streaming_response(None)
         existing = lapi.get_existing_ips()
         assert existing == []
 
@@ -1132,10 +1153,7 @@ class TestCrowdSecLAPIGetExistingIPs:
         assert existing == []
 
     def test_json_parse_error_returns_empty(self, lapi, session_mock):
-        session_mock.get.return_value = Mock(
-            status_code=200,
-            json=Mock(side_effect=ValueError("bad json")),
-        )
+        session_mock.get.return_value = streaming_response(b"not json")
         existing = lapi.get_existing_ips()
         assert existing == []
 
@@ -1153,9 +1171,8 @@ class TestCrowdSecLAPIGetExistingIPs:
         )
         lapi_tls.session = MagicMock()
         lapi_tls.bouncer_session = MagicMock()
-        lapi_tls.bouncer_session.get.return_value = Mock(
-            status_code=200,
-            json=Mock(return_value=[{"value": "1.2.3.4"}]),
+        lapi_tls.bouncer_session.get.return_value = streaming_response(
+            [{"value": "1.2.3.4"}]
         )
 
         existing = lapi_tls.get_existing_ips()
@@ -1179,9 +1196,8 @@ class TestCrowdSecLAPIGetExistingIPs:
         lapi_tls.session = MagicMock()
         lapi_tls.bouncer_session = MagicMock()
         lapi_tls.bouncer_session.cert = None
-        lapi_tls.bouncer_session.get.return_value = Mock(
-            status_code=200,
-            json=Mock(return_value=[{"value": "5.6.7.8"}]),
+        lapi_tls.bouncer_session.get.return_value = streaming_response(
+            [{"value": "5.6.7.8"}]
         )
 
         existing = lapi_tls.get_existing_ips()
@@ -1191,6 +1207,177 @@ class TestCrowdSecLAPIGetExistingIPs:
         assert lapi_tls.bouncer_headers["X-Api-Key"] == "key"
         lapi_tls.bouncer_session.get.assert_called_once()
         lapi_tls.session.get.assert_not_called()
+
+
+class TestExistingDecisionsStreaming:
+    """Issue #134: get_existing_ips must not materialize the full
+    decisions response (response text + parsed dicts + tuple list)."""
+
+    DECISIONS = [
+        {"value": "1.2.3.4", "duration": "24h", "scenario": "external/blocklist",
+         "origin": "blocklist-import", "scope": "Ip", "type": "ban", "id": 1},
+        {"value": "5.6.7.8", "duration": "1h30m", "scenario": "x\u00e9y",
+         "origin": "blocklist-import", "scope": "Ip", "type": "ban", "id": 2},
+        {"value": "2001:db8::1", "duration": "0s", "id": 3},
+    ]
+    EXPECTED = {
+        ("1.2.3.4", timedelta(hours=24)),
+        ("5.6.7.8", timedelta(hours=1, minutes=30)),
+        ("2001:db8::1", timedelta(0)),
+    }
+
+    def test_chunk_boundaries_every_offset(self):
+        body = jsonlib.dumps(self.DECISIONS).encode()
+        for offset in range(len(body) + 1):
+            response = Mock(
+                status_code=200,
+                iter_content=Mock(return_value=iter([body[:offset], body[offset:]])),
+            )
+            got = set(bi._iter_decision_tuples(response))
+            assert got == self.EXPECTED, f"split at byte {offset}"
+
+    def test_tiny_chunks(self, lapi, session_mock):
+        session_mock.get.return_value = streaming_response(
+            self.DECISIONS, chunk_size=3
+        )
+        assert set(lapi.get_existing_ips()) == self.EXPECTED
+        # Streaming must be requested, with the configured ceiling.
+        kwargs = session_mock.get.call_args.kwargs
+        assert kwargs["stream"] is True
+        assert kwargs["params"] == {"limit": 500000}
+
+    def test_duplicate_tuples_collapse(self, lapi, session_mock):
+        session_mock.get.return_value = streaming_response(
+            [{"value": "1.2.3.4", "duration": "24h"}] * 5
+        )
+        assert lapi.get_existing_ips() == [("1.2.3.4", timedelta(hours=24))]
+
+    def test_truncated_json_returns_empty_all_or_nothing(self, lapi, session_mock):
+        body = jsonlib.dumps(self.DECISIONS).encode()
+        session_mock.get.return_value = streaming_response(body[: len(body) // 2])
+        assert lapi.get_existing_ips() == []
+
+    def test_non_array_body_returns_empty(self, lapi, session_mock):
+        session_mock.get.return_value = streaming_response({"value": "1.2.3.4"})
+        assert lapi.get_existing_ips() == []
+
+    def test_limit_param_and_truncation_warning(self, lapi, session_mock, logger):
+        lapi.existing_decisions_limit = 3
+        session_mock.get.return_value = streaming_response(self.DECISIONS)
+        with patch.object(logger, "warning") as warning:
+            existing = lapi.get_existing_ips()
+        assert set(existing) == self.EXPECTED
+        assert session_mock.get.call_args.kwargs["params"] == {"limit": 3}
+        assert any(
+            "EXISTING_DECISIONS_LIMIT" in str(call) for call in warning.call_args_list
+        )
+
+    def test_below_limit_no_truncation_warning(self, lapi, session_mock, logger):
+        lapi.existing_decisions_limit = 4
+        session_mock.get.return_value = streaming_response(self.DECISIONS)
+        with patch.object(logger, "warning") as warning:
+            lapi.get_existing_ips()
+        assert not any(
+            "EXISTING_DECISIONS_LIMIT" in str(call)
+            for call in warning.call_args_list
+        )
+
+    def test_valueless_entries_count_toward_ceiling(self, lapi, session_mock, logger):
+        lapi.existing_decisions_limit = 2
+        session_mock.get.return_value = streaming_response(
+            [{"value": "1.2.3.4", "duration": "24h"}, {"duration": "24h"}]
+        )
+        with patch.object(logger, "warning") as warning:
+            existing = lapi.get_existing_ips()
+        assert existing == [("1.2.3.4", timedelta(hours=24))]
+        assert any(
+            "EXISTING_DECISIONS_LIMIT" in str(call) for call in warning.call_args_list
+        )
+
+    def test_bouncer_fallback_streams(self, lapi, session_mock):
+        session_mock.get.return_value = streaming_response(
+            self.DECISIONS, chunk_size=7
+        )
+        assert set(lapi._get_existing_ips_via_bouncer()) == self.EXPECTED
+        kwargs = session_mock.get.call_args.kwargs
+        assert kwargs["stream"] is True
+        assert kwargs["params"] == {"limit": 500000}
+
+    def test_bouncer_fallback_parse_failure_returns_empty(self, lapi, session_mock):
+        session_mock.get.return_value = streaming_response(b"[{\"value\": ")
+        assert lapi._get_existing_ips_via_bouncer() == []
+
+    def test_machine_403_falls_back_to_bouncer_stream(self, logger):
+        obj = CrowdSecLAPI(
+            base_url="http://localhost:8080",
+            api_key="",
+            machine_id="m",
+            machine_password="p",
+            logger=logger,
+        )
+        obj.session = MagicMock()
+        obj.bouncer_session = MagicMock()
+        obj._get_machine_headers = Mock(return_value={"Authorization": "Bearer x"})
+        obj.session.get.return_value = Mock(status_code=403)
+        obj.bouncer_session.get.return_value = streaming_response(
+            self.DECISIONS, chunk_size=5
+        )
+        assert set(obj.get_existing_ips()) == self.EXPECTED
+        assert obj.bouncer_session.get.call_args.kwargs["stream"] is True
+
+    def test_memory_peak_well_below_response_json_baseline(self, logger):
+        # 500k full decision dicts, the reporter's OOM scale. The payload
+        # is built before tracing so only parse peaks are measured.
+        count = 500_000
+        parts = ["["]
+        for i in range(count):
+            if i:
+                parts.append(",")
+            parts.append(
+                '{"id":%d,"origin":"blocklist-import","scope":"Ip",'
+                '"value":"10.%d.%d.%d","type":"ban",'
+                '"scenario":"external/blocklist (Feed)",'
+                '"duration":"23h59m59s","until":"2026-12-14T00:00:00Z"}'
+                % (i, (i >> 16) & 255, (i >> 8) & 255, i & 255)
+            )
+        parts.append("]")
+        body = "".join(parts).encode()
+        del parts
+
+        tracemalloc.start()
+        baseline = jsonlib.loads(body)
+        _, baseline_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert len(baseline) == count
+        del baseline
+
+        chunks = [body[i:i + 65536] for i in range(0, len(body), 65536)]
+        response = Mock(
+            status_code=200, iter_content=Mock(return_value=iter(chunks))
+        )
+        tracemalloc.start()
+        collected = bi._collect_existing_decisions(response, count, logger)
+        _, stream_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert len(collected) == count
+        assert stream_peak < 0.40 * baseline_peak, (
+            f"streaming peak {stream_peak / 2**20:.1f} MiB vs "
+            f"response.json() baseline {baseline_peak / 2**20:.1f} MiB"
+        )
+
+
+class TestExistingDecisionsLimitConfig:
+    def test_default(self, clean_env):
+        assert Config.from_env().existing_decisions_limit == 500000
+
+    def test_env_override(self, clean_env, monkeypatch):
+        monkeypatch.setenv("EXISTING_DECISIONS_LIMIT", "12345")
+        assert Config.from_env().existing_decisions_limit == 12345
+
+    @pytest.mark.parametrize("raw", ["abc", "0", "-5", "1.5"])
+    def test_invalid_falls_back(self, clean_env, monkeypatch, raw):
+        monkeypatch.setenv("EXISTING_DECISIONS_LIMIT", raw)
+        assert Config.from_env().existing_decisions_limit == 500000
 
 
 class TestCrowdSecLAPIAddDecisions:
