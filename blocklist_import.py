@@ -25,6 +25,7 @@ License: MIT
 from __future__ import annotations
 
 import argparse
+import codecs
 import ipaddress
 import json
 import logging
@@ -1203,6 +1204,10 @@ class Config:
     # Maximum total decisions to submit (0 = unlimited)
     max_decisions: int = 0
 
+    # Ceiling on existing decisions fetched for deduplication at startup.
+    # Hitting it logs a truncation warning (see EXISTING_DECISIONS_LIMIT).
+    existing_decisions_limit: int = 500000
+
     # Feed selection preset: "", "embedded", "server", or "max" (env PRESET)
     preset: str = ""
     # True when neither PRESET nor BLOCKLISTS_OPT_IN is configured: the legacy
@@ -1301,6 +1306,20 @@ class Config:
         else:
             max_decisions = preset_max_decisions_default(preset)
 
+        existing_decisions_limit = 500000
+        existing_limit_raw = (os.getenv("EXISTING_DECISIONS_LIMIT") or "").strip()
+        if existing_limit_raw:
+            try:
+                parsed_limit = int(existing_limit_raw)
+                if parsed_limit <= 0:
+                    raise ValueError("must be positive")
+                existing_decisions_limit = parsed_limit
+            except ValueError:
+                logging.getLogger("blocklist-import").warning(
+                    f"EXISTING_DECISIONS_LIMIT={existing_limit_raw!r} is not a "
+                    "positive integer; using 500000"
+                )
+
         scenario_format = os.getenv("SCENARIO_FORMAT", "legacy").strip().lower()
         if scenario_format not in SCENARIO_FORMATS:
             logging.getLogger("blocklist-import").warning(
@@ -1359,6 +1378,7 @@ class Config:
             abuseipdb_limit=int(os.getenv("ABUSEIPDB_LIMIT", "10000")),
             consolidate_alerts=get_bool("CONSOLIDATE_ALERTS", False),
             max_decisions=max_decisions,
+            existing_decisions_limit=existing_decisions_limit,
             preset=preset,
             opt_in_deprecation=opt_in_deprecation,
             fail_on_dead_feed=get_bool("FAIL_ON_DEAD_FEED", False),
@@ -2515,6 +2535,121 @@ def fetch_blocklist(
 # CrowdSec LAPI Client
 # =============================================================================
 
+
+# Upper bound on one unparsed decision object held in the streaming buffer.
+# Real LAPI decision objects are a few hundred bytes; this only trips on a
+# malformed or non-JSON response, where waiting for more data would
+# otherwise grow the buffer without bound.
+_MAX_DECISION_OBJECT_BYTES = 16 * 1024 * 1024
+
+
+def _iter_decision_tuples(response) -> Generator[tuple[str, timedelta], None, None]:
+    """Yield ``(value, duration)`` pairs from a streamed /v1/decisions body.
+
+    The response is a JSON array of decision objects (or ``null`` when
+    there are none). Objects are decoded one at a time with
+    ``json.JSONDecoder.raw_decode`` over a rolling buffer fed by
+    ``response.iter_content``, so peak memory scales with the tuples the
+    caller keeps, not with the full response text plus every parsed
+    decision dict. Only ``value`` and ``duration`` are read; each decoded
+    object is dropped before more data is pulled. A valueless entry
+    yields ``("", timedelta(0))`` so callers can still count it against
+    the fetch ceiling.
+
+    Raises ValueError on malformed or truncated JSON. Callers treat that
+    as all-or-nothing: no partial deduplication set is ever returned.
+    """
+    decoder = json.JSONDecoder()
+    utf8 = codecs.getincrementaldecoder("utf-8")()
+    buffer = ""
+    pos = 0  # parse offset into buffer; compacted as chunks arrive
+    started = False  # consumed the opening '[' (or the whole 'null' body)
+    chunks = iter(response.iter_content(chunk_size=65536))
+    eof = False
+
+    while True:
+        # Skip array punctuation and whitespace between objects.
+        while pos < len(buffer) and buffer[pos] in " \t\r\n,":
+            pos += 1
+        if pos < len(buffer) and not started and buffer[pos] == "[":
+            started = True
+            pos += 1
+            continue
+        if pos < len(buffer) and started and buffer[pos] == "]":
+            return
+        if pos < len(buffer):
+            try:
+                decision, end = decoder.raw_decode(buffer, pos)
+            except json.JSONDecodeError:
+                decision = None
+                end = pos
+            if end > pos:
+                pos = end
+                if not started:
+                    # A bare 'null' body means no decisions.
+                    if decision is None:
+                        return
+                    raise ValueError("decisions response is not a JSON array")
+                if not isinstance(decision, dict):
+                    raise ValueError(
+                        f"decision entry is not an object: {decision!r:.80}"
+                    )
+                value = decision.get("value", "")
+                if value:
+                    yield value, parse_duration(decision.get("duration", "0s"))
+                else:
+                    yield "", timedelta(0)
+                continue
+            if len(buffer) - pos > _MAX_DECISION_OBJECT_BYTES:
+                raise ValueError("decision object exceeds streaming buffer cap")
+        if eof:
+            if not started and pos >= len(buffer):
+                # Empty body: treat like no decisions.
+                return
+            raise ValueError("truncated decisions response")
+        # Drop the consumed prefix before appending the next chunk so the
+        # buffer stays near one chunk plus one partial object.
+        if pos:
+            buffer = buffer[pos:]
+            pos = 0
+        try:
+            chunk = next(chunks)
+        except StopIteration:
+            eof = True
+            buffer += utf8.decode(b"", final=True)
+            continue
+        if chunk:
+            buffer += chunk if isinstance(chunk, str) else utf8.decode(chunk)
+
+
+def _collect_existing_decisions(
+    response, limit: int, logger: logging.Logger
+) -> list[tuple[str, timedelta]]:
+    """Stream-collect existing decisions into a deduplicated tuple list.
+
+    Counts every decision object received (including valueless entries)
+    so a response that exactly fills ``limit`` logs a truncation warning:
+    the server-side ceiling may have cut the deduplication list short.
+    Raises ValueError on parse failure; the caller returns an empty list
+    rather than a partial set.
+    """
+    collected: set[tuple[str, timedelta]] = set()
+    received = 0
+    for value, expiration in _iter_decision_tuples(response):
+        received += 1
+        if value:
+            collected.add((value, expiration))
+    if limit > 0 and received >= limit:
+        logger.warning(
+            f"Existing-decisions fetch returned {received} decisions, "
+            f"hitting the EXISTING_DECISIONS_LIMIT ceiling ({limit}); "
+            "the deduplication list may be truncated and decisions "
+            "beyond the ceiling may be re-submitted. Raise "
+            "EXISTING_DECISIONS_LIMIT if your LAPI holds more."
+        )
+    return list(collected)
+
+
 class CrowdSecLAPI:
     """CrowdSec Local API client.
 
@@ -2539,6 +2674,7 @@ class CrowdSecLAPI:
         agent_key_path: str = "",
         bouncer_cert_path: str = "",
         bouncer_key_path: str = "",
+        existing_decisions_limit: int = 500000,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -2549,6 +2685,9 @@ class CrowdSecLAPI:
         self.agent_key_path = agent_key_path
         self.bouncer_cert_path = bouncer_cert_path
         self.bouncer_key_path = bouncer_key_path
+        self.existing_decisions_limit = (
+            existing_decisions_limit if existing_decisions_limit > 0 else 500000
+        )
         self.agent_tls_enabled = bool(agent_cert_path and agent_key_path)
         self.bouncer_tls_enabled = bool(bouncer_cert_path and bouncer_key_path)
         self.tls_enabled = self.agent_tls_enabled or self.bouncer_tls_enabled
@@ -2766,18 +2905,14 @@ class CrowdSecLAPI:
                 f"{self.base_url}/v1/decisions",
                 headers=headers,
                 timeout=120,
-                params={"limit": 500000},  # generous ceiling for large datasets
+                params={"limit": self.existing_decisions_limit},
+                stream=True,
             )
 
             if response.status_code == 200:
-                decisions = response.json()
-                if decisions:
-                    for decision in decisions:
-                        value = decision.get("value", "")
-                        expiration_str = decision.get("duration", "0s")
-                        expiration = parse_duration(expiration_str)
-                        if value:
-                            existing.append((value, expiration))
+                existing = _collect_existing_decisions(
+                    response, self.existing_decisions_limit, self.logger
+                )
             elif response.status_code == 403 and headers is self.bouncer_headers:
                 self.logger.error(
                     "Forbidden: check your LAPI bouncer API key or "
@@ -2810,17 +2945,13 @@ class CrowdSecLAPI:
                 f"{self.base_url}/v1/decisions",
                 headers=self.bouncer_headers,
                 timeout=60,
-                params={"limit": 500000},
+                params={"limit": self.existing_decisions_limit},
+                stream=True,
             )
             if response.status_code == 200:
-                decisions = response.json()
-                if decisions:
-                    for decision in decisions:
-                        value = decision.get("value", "")
-                        expiration_str = decision.get("duration", "0s")
-                        expiration = parse_duration(expiration_str)
-                        if value:
-                            existing.append((value, expiration))
+                existing = _collect_existing_decisions(
+                    response, self.existing_decisions_limit, self.logger
+                )
         except requests.RequestException as e:
             self.logger.warning(f"Failed to fetch existing decisions (bouncer): {e}")
         except (ValueError, KeyError) as e:
@@ -3018,6 +3149,7 @@ def create_lapi_client_from_config(
         agent_key_path=config.lapi_agent_key_path,
         bouncer_cert_path=config.lapi_bouncer_cert_path,
         bouncer_key_path=config.lapi_bouncer_key_path,
+        existing_decisions_limit=config.existing_decisions_limit,
     )
 
 
@@ -3124,16 +3256,19 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
         lapi.send_usage_metrics()
         logger.info("Connected to CrowdSec LAPI")
 
-    # Get existing decisions to avoid duplicates
-    existing_ips_with_expiration_info: set[tuple[str, timedelta]] = []
+    # Get existing decisions to avoid duplicates. Keep only the count and
+    # the deduplication set; holding the returned list as well would keep
+    # a second full copy of every tuple alive for the whole run.
+    existing_count = 0
+    seen_ips: set[tuple[str, timedelta]] = set()
     if not config.dry_run:
         logger.info("Checking existing CrowdSec decisions...")
-        existing_ips_with_expiration_info = lapi.get_existing_ips()
-        stats.existing_skipped = len(existing_ips_with_expiration_info)
-        logger.info(f"Found {len(existing_ips_with_expiration_info)} existing decisions")
-
-    # Track seen IPs for deduplication (includes existing)
-    seen_ips: set[tuple[str, timedelta]] = set(existing_ips_with_expiration_info)
+        existing = lapi.get_existing_ips()
+        existing_count = len(existing)
+        stats.existing_skipped = existing_count
+        logger.info(f"Found {existing_count} existing decisions")
+        seen_ips = set(existing)
+        del existing
 
     # Collect enabled sources
     enabled_sources: list[BlocklistSource] = []
@@ -3196,9 +3331,9 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
     # Compute max-decisions budget (None = unlimited; 0 = nothing to import)
     max_new: Optional[int] = None
     if config.max_decisions > 0:
-        max_new = max(0, config.max_decisions - len(existing_ips_with_expiration_info))
+        max_new = max(0, config.max_decisions - existing_count)
         logger.info(
-            f"MAX_DECISIONS={config.max_decisions}, existing={len(existing_ips_with_expiration_info)}, "
+            f"MAX_DECISIONS={config.max_decisions}, existing={existing_count}, "
             f"budget for new IPs: {max_new}"
         )
         if max_new == 0:
@@ -3667,6 +3802,8 @@ Environment Variables:
   SCENARIO_PREFIX          Prefix for structured scenarios (default: external/blocklist-import)
   FEED_CONFIDENCE          Per-feed confidence overrides, e.g. "tor-exit-nodes=20,stopforumspam=40"
   BATCH_SIZE               IPs per batch (default: 1000)
+  EXISTING_DECISIONS_LIMIT Ceiling on existing decisions fetched for dedup
+                           (default: 500000; hitting it logs a warning)
   LOG_LEVEL                DEBUG, INFO, WARN, ERROR (default: INFO)
   DRY_RUN                  Set to true for dry run mode
   TELEMETRY_ENABLED        Set to false to disable telemetry

@@ -257,6 +257,7 @@ api:
 |----------|---------|---------|
 | `DECISION_DURATION` | `24h` | How long imported decisions last |
 | `BATCH_SIZE` | `1000` | IPs per batch (memory vs. speed tradeoff) |
+| `EXISTING_DECISIONS_LIMIT` | `500000` | Ceiling on existing decisions fetched for dedup (stream-parsed; hitting it logs a truncation warning) |
 | `DECISION_TYPE` | `ban` | Type of decision (`ban`, `captcha`, `throttle`) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN`, `ERROR` |
 | `DRY_RUN` | `false` | Preview without importing |
