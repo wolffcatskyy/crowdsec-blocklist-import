@@ -251,14 +251,17 @@ class TestConfigFromEnv:
         assert cfg.enable_firehol is False
         assert cfg.enable_firehol_level1 is False
         assert cfg.enable_sentinel is False
+        assert cfg.enable_netapi is False
 
     def test_blocklists_opt_in_explicit_enable_wins(self, clean_env, monkeypatch):
         """A reviewed feed can be enabled explicitly in opt-in mode."""
         clean_env.setenv("BLOCKLISTS_OPT_IN", "true")
         clean_env.setenv("ENABLE_GREENSNOW", "true")
+        clean_env.setenv("ENABLE_NETAPI", "true")
         with patch("blocklist_import.load_dotenv", return_value=None):
             cfg = Config.from_env()
         assert cfg.enable_greensnow is True
+        assert cfg.enable_netapi is True
         assert cfg.enable_ipsum is False
 
     def test_blocklists_opt_in_default_is_backward_compatible(self, clean_env, monkeypatch):
@@ -2601,6 +2604,7 @@ class TestPresets:
         assert cfg.enable_tor is False
         assert cfg.enable_dshield is False
         assert cfg.enable_firehol_level1 is False
+        assert cfg.enable_netapi is False
 
     def test_server_disables_fp_prone_feeds(self, clean_env, monkeypatch):
         monkeypatch.setenv("PRESET", "server")
@@ -2614,6 +2618,7 @@ class TestPresets:
         assert cfg.enable_blocklist_de is True
         assert cfg.enable_firehol_level1 is True
         assert cfg.enable_firehol_level2 is True
+        assert cfg.enable_netapi is True
 
     def test_max_keeps_legacy_all_on(self, clean_env, monkeypatch):
         monkeypatch.setenv("PRESET", "max")
@@ -3262,6 +3267,11 @@ class TestStructuredScenarios:
         assert bi.feed_slug("Blocklist.de all") == "blocklist-de-all"
         assert bi.feed_slug("Static scanner IPs (Censys)") == "static-scanner-ips-censys"
         assert bi.feed_slug("custom_blocklist_0") == "custom-blocklist-0"
+
+    def test_netapi_scenario(self):
+        config = Config(scenario_format="structured")
+        source = next(s for s in bi.BLOCKLIST_SOURCES if s.enabled_key == "enable_netapi")
+        assert bi.build_scenario(config, source.name) == "external/blocklist-import/netapi-honeypot-attackers/c85"
 
     def test_every_builtin_source_has_unique_slug_and_default(self):
         slugs = [bi.feed_slug(s.name) for s in bi.BLOCKLIST_SOURCES]
