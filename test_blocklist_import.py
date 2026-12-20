@@ -3224,6 +3224,39 @@ class TestStructuredDedupAndConsolidation:
         ]
         assert stats.total_ips == stats.new_ips == stats.imported_ok == 5
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_only_strict_supernets_cover_subnets(self, reverse):
+        values = [
+            "5.6.7.0/26", "5.6.7.64/26", "5.6.7.0/25", "5.6.7.127/32",
+            "5.6.7.128/26", "5.6.7.192/26",
+            "2001:db8::/64", "2001:db8::/80", "2001:db8::1/128", "2001:db8:0:1::/64",
+        ]
+        if reverse:
+            values.reverse()
+        # The adjacent /26s outside the /25 must stay separate.
+        retained = {"5.6.7.0/25", "5.6.7.128/26", "5.6.7.192/26", "2001:db8::/64", "2001:db8:0:1::/64"}
+        new, refreshed = bi._NetworkCoverage().filter_feed(values, [], None)
+        assert new == [value for value in values if value in retained]
+        assert refreshed == []
+
+    def test_subnet_coverage_preserves_feed_priority(self, monkeypatch):
+        high = BlocklistSource(name="HighFeed", preset_values=["5.6.7.0/25", "2001:db8::/64"])
+        low = BlocklistSource(name="LowFeed", preset_values=["5.6.7.0/24", "2001:db8::/80"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [low, high])
+        lapi = self._make_lapi()
+        stats = self._run(self._make_config(True), lapi, monkeypatch)
+        assert self._calls(lapi) == [
+            {"ips": ["5.6.7.0/25", "2001:db8::/64"], "scenario": "external/blocklist-import/highfeed/c90"},
+            {"ips": ["5.6.7.0/24"], "scenario": "external/blocklist-import/lowfeed/c40"},
+        ]
+        assert stats.total_ips == stats.imported_ok == 3
+
+    def test_refreshing_supernet_must_fit_budget_to_cover_subnet(self):
+        new = ["5.6.7.128/25"]
+        refreshed = ["5.6.7.0/24", "9.8.7.0/24"]
+        assert bi._NetworkCoverage().filter_feed(new, refreshed, 1) == (new, refreshed)
+        assert bi._NetworkCoverage().filter_feed(new, refreshed, 2) == ([], refreshed)
+
     @pytest.mark.parametrize("budget,expected", [
         (1, ["5.6.7.1"]),
         (2, ["5.6.7.0/24", "9.8.7.6"]),

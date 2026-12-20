@@ -3172,25 +3172,31 @@ class _NetworkCoverage:
         masks = self.masks.setdefault(network.version, {})
         masks.setdefault(int(network.netmask), set()).add(int(network.network_address))
 
-    def covers_host(self, value: str) -> bool:
-        # Keep network decisions intact, including overlapping subnets.
-        if "/" in value:
-            return False
+    def covers(self, value: str) -> bool:
         try:
-            address = ipaddress.ip_address(value)
+            if "/" in value:
+                network = ipaddress.ip_network(value)
+                address = network.network_address
+                own_mask = int(network.netmask)
+            else:
+                address = ipaddress.ip_address(value)
+                own_mask = None
         except ValueError:
             return False
+
+        # The index includes the candidate itself. Within one address family
+        # only a shorter prefix (smaller mask) can cover a whole subnet.
         number = int(address)
         return any(
-            (number & mask) in bases
+            (own_mask is None or mask < own_mask) and (number & mask) in bases
             for mask, bases in self.masks.get(address.version, {}).items()
         )
 
     def filter_feed(
         self, new: list[str], refreshed: list[str], budget: Optional[int],
     ) -> tuple[list[str], list[str]]:
-        # A network may follow its hosts or be due for refresh. Only
-        # networks guaranteed a slot in this feed can suppress hosts.
+        # A network may follow its subnets or be due for refresh. Only
+        # networks within the budget can suppress other entries.
         while True:
             total = len(new) + len(refreshed)
             limit = total if budget is None else min(budget, total)
@@ -3199,9 +3205,9 @@ class _NetworkCoverage:
             if not self.masks:
                 break
 
-            new = [ip for ip in new if not self.covers_host(ip)]
-            refreshed = [ip for ip in refreshed if not self.covers_host(ip)]
-            # With a cap, removing hosts can bring more networks into budget.
+            new = [ip for ip in new if not self.covers(ip)]
+            refreshed = [ip for ip in refreshed if not self.covers(ip)]
+            # With a cap, removing entries can bring more networks into budget.
             if limit == total or len(new) + len(refreshed) == total:
                 break
         return new, refreshed
@@ -3489,7 +3495,7 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
         new_ips, refreshed_ips = coverage.filter_feed(new_ips, refreshed_ips, remaining)
         skipped = before - len(new_ips) - len(refreshed_ips)
         if skipped:
-            logger.debug(f"{source.name}: skipped {skipped} hosts covered by imported networks")
+            logger.debug(f"{source.name}: skipped {skipped} IPs or subnets covered by imported networks")
 
         # --- Update per-source metrics immediately after fetch ---
         if result and metrics:
