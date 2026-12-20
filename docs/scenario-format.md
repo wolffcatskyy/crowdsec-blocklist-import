@@ -88,6 +88,17 @@ sort order: the feature has no per-IP signal to pick a feed by, only
 per-feed.) In legacy mode the processing order is unchanged from earlier
 releases.
 
+When a feed includes both an individual IP and a covering IPv4 or IPv6
+network, the importer keeps the network and skips the individual IP, in
+either order. This also applies to refreshes. Only networks within the
+remaining decision budget can suppress hosts. A network selected earlier
+in the same run also covers hosts in later feeds. A later, lower-confidence
+network never displaces a host from a higher-confidence feed.
+
+Existing LAPI ranges alone cannot suppress a new host because their
+remaining lifetimes and decision types can differ. The importer leaves
+existing decisions and overlapping networks intact.
+
 ## Upstream sharing
 
 Imported alerts are **not** sent upstream as CrowdSec community signals.

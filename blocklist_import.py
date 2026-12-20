@@ -38,6 +38,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import chain, islice
 from typing import Generator, Optional, Set, Callable
 from urllib.parse import urlparse
 
@@ -3155,6 +3156,57 @@ def warn_opt_in_deprecation(config: Config, logger: logging.Logger) -> None:
     logger.warning("!" * 78)
 
 
+class _NetworkCoverage:
+    """Index CIDRs selected in this run by address family and mask."""
+
+    def __init__(self) -> None:
+        self.masks: dict[int, dict[int, set[int]]] = {}
+
+    def add(self, value: str) -> None:
+        if "/" not in value:
+            return
+        try:
+            network = ipaddress.ip_network(value)
+        except ValueError:
+            return
+        masks = self.masks.setdefault(network.version, {})
+        masks.setdefault(int(network.netmask), set()).add(int(network.network_address))
+
+    def covers_host(self, value: str) -> bool:
+        # Keep network decisions intact, including overlapping subnets.
+        if "/" in value:
+            return False
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            return False
+        number = int(address)
+        return any(
+            (number & mask) in bases
+            for mask, bases in self.masks.get(address.version, {}).items()
+        )
+
+    def filter_feed(
+        self, new: list[str], refreshed: list[str], budget: Optional[int],
+    ) -> tuple[list[str], list[str]]:
+        # A network may follow its hosts or be due for refresh. Only
+        # networks guaranteed a slot in this feed can suppress hosts.
+        while True:
+            total = len(new) + len(refreshed)
+            limit = total if budget is None else min(budget, total)
+            for value in islice(chain(new, refreshed), limit):
+                self.add(value)
+            if not self.masks:
+                break
+
+            new = [ip for ip in new if not self.covers_host(ip)]
+            refreshed = [ip for ip in refreshed if not self.covers_host(ip)]
+            # With a cap, removing hosts can bring more networks into budget.
+            if limit == total or len(new) + len(refreshed) == total:
+                break
+        return new, refreshed
+
+
 def run_import(config: Config, logger: logging.Logger) -> ImportStats:
     """
     Run the blocklist import.
@@ -3325,17 +3377,11 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
 
     # Process blocklists and batch import
     batch: list[str] = []
-    # When consolidate_alerts is enabled, defer IPs for alert(s) at end of run.
-    # Legacy format: one mixed alert for all sources. Structured format: one
-    # alert per feed, so per-feed confidence survives consolidation.
+    coverage = _NetworkCoverage()
+    # Structured alerts can be sent at the end of each feed. Only count
+    # their networks towards later feeds once LAPI accepts the alert.
+    defer_all = config.consolidate_alerts and config.scenario_format != "structured"
     deferred_ips: list[str] = []
-    deferred_by_source: dict[str, list[str]] = {}
-
-    if config.consolidate_alerts:
-        if config.scenario_format == "structured":
-            logger.info("Alert consolidation enabled — one consolidated alert per feed")
-        else:
-            logger.info("Alert consolidation enabled — all IPs will be sent in a single alert")
 
     def log_batch_stats(ok: int, failed: int, batch_cnt: int):
         if ok > 0:
@@ -3349,13 +3395,9 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
         if not batch:
             return 0, 0
 
-        if config.consolidate_alerts:
-            # Defer IPs for consolidated alert(s) at end of run
+        if defer_all:
             count = len(batch)
-            if config.scenario_format == "structured":
-                deferred_by_source.setdefault(source_name, []).extend(batch)
-            else:
-                deferred_ips.extend(batch)
+            deferred_ips.extend(batch)
             batch = []
             return count, 0
 
@@ -3442,13 +3484,20 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
                 logger=logger,
             )
 
+        remaining = None if max_new is None else max_new - total_accepted
+        before = len(new_ips) + len(refreshed_ips)
+        new_ips, refreshed_ips = coverage.filter_feed(new_ips, refreshed_ips, remaining)
+        skipped = before - len(new_ips) - len(refreshed_ips)
+        if skipped:
+            logger.debug(f"{source.name}: skipped {skipped} hosts covered by imported networks")
+
         # --- Update per-source metrics immediately after fetch ---
         if result and metrics:
             if result.success:
                 metrics.record_source_success(
                     source_name=source.name,
-                    new_ip_count=result.new_unique_ip_count,
-                    refreshed_ip_count=result.refreshed_unique_ip_count,
+                    new_ip_count=len(new_ips),
+                    refreshed_ip_count=len(refreshed_ips),
                     duration=result.duration,
                     http_status=result.http_status,
                     entry_count=result.entry_count,
@@ -3497,7 +3546,7 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
             total_accepted += 1
 
             # Flush batch when full
-            if len(batch) >= config.batch_size:
+            if not config.consolidate_alerts and len(batch) >= config.batch_size:
                 batch_cnt += 1
                 ok, failed = flush_batch(source.name)
                 source_ok += ok
@@ -3508,47 +3557,16 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
         source_ok += ok
         source_failed += failed
         log_batch_stats(source_ok, source_failed, batch_cnt)
+        if source_failed:
+            # Partial writes do not identify which networks made it to LAPI.
+            coverage = _NetworkCoverage()
 
         # Stop processing more sources if budget exhausted
         if max_new is not None and total_accepted >= max_new:
             logger.info(f"MAX_DECISIONS budget reached ({total_accepted}/{max_new}) — skipping remaining sources")
             break
 
-    # Flush consolidated alerts (structured format: one alert per feed, so
-    # each keeps its per-feed confidence)
-    if config.consolidate_alerts and config.scenario_format == "structured" and deferred_by_source:
-        total_deferred = sum(len(ips) for ips in deferred_by_source.values())
-        logger.info(
-            f"Sending {len(deferred_by_source)} consolidated alerts "
-            f"({total_deferred} IPs, one per feed)"
-        )
-        for source_name, source_ips in deferred_by_source.items():
-            if config.dry_run:
-                logger.debug(f"DRY RUN: Would import {len(source_ips)} IPs in consolidated alert for {source_name}")
-                stats.imported_ok += len(source_ips)
-                continue
-            ok, failed = lapi.add_decisions(
-                ips=source_ips,
-                duration=config.decision_duration,
-                reason=f"{config.decision_reason} ({source_name})",
-                decision_type=config.decision_type,
-                origin=config.decision_origin,
-                scenario=build_scenario(config, source_name),
-            )
-            stats.imported_ok += ok
-            stats.imported_failed += failed
-
-            if failed > 0 and metrics:
-                metrics.errors_total.labels(
-                    error_type="import",
-                    source=source_name,
-                    message="lapi_write_failure",
-                ).set(failed)
-
-        logger.info(f"Consolidated alerts: {stats.imported_ok} IPs imported")
-
-    # Flush consolidated alert (single alert for all sources, legacy format)
-    if config.consolidate_alerts and config.scenario_format != "structured" and deferred_ips:
+    if deferred_ips:
         logger.info(f"Sending consolidated alert with {len(deferred_ips)} IPs from all sources")
         if config.dry_run:
             logger.debug(f"DRY RUN: Would import {len(deferred_ips)} IPs in single alert")
