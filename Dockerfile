@@ -34,7 +34,7 @@ COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Create non-root user for security (busybox adduser on Alpine)
-RUN adduser -D -H -s /sbin/nologin blocklist
+RUN adduser -D -H -u 1000 -s /sbin/nologin blocklist
 
 WORKDIR /app
 
@@ -44,8 +44,9 @@ COPY --chown=blocklist:blocklist blocklist_import.py .
 # Make script readable/executable
 RUN chmod 755 blocklist_import.py
 
-# Switch to non-root user
-USER blocklist
+# Switch to non-root user. Numeric, because Kubernetes cannot check runAsNonRoot
+# against a user name.
+USER 1000:1000
 
 # Default environment variables
 ENV CROWDSEC_LAPI_URL="http://crowdsec:8080" \
