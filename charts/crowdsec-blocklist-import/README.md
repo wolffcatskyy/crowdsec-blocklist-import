@@ -86,7 +86,9 @@ one-off job) to see every switch.
 | `config.metricsPushgatewayUrl` | `""` | Prometheus pushgateway `host:port` |
 | `feedFlags` | `BLOCKLISTS_OPT_IN: "false"` | Feed on/off switches |
 | `secrets.crowdsecLapiKey` | `""` | Bouncer API key (required) |
-| `existingSecret` | `""` | Use your own Secret instead |
+| `secrets.crowdsecMachineId` | `""` | Machine ID, needed to write decisions |
+| `secrets.crowdsecMachinePassword` | `""` | Machine password, needed to write decisions |
+| `existingSecret` | `""` | Use your own Secret instead (may also hold `CROWDSEC_MACHINE_ID` / `CROWDSEC_MACHINE_PASSWORD`) |
 | `extraEnv` | `[]` | Additional env vars |
 
 See `values.yaml` for the full list (TLS client-cert paths, webhook settings,
