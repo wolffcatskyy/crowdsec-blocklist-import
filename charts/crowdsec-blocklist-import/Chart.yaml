@@ -6,7 +6,7 @@ description: >-
   (long-lived daemon using the built-in scheduler).
 type: application
 version: 0.1.0
-appVersion: "3.8.0"
+appVersion: "3.10.0"
 home: https://github.com/wolffcatskyy/crowdsec-blocklist-import
 sources:
   - https://github.com/wolffcatskyy/crowdsec-blocklist-import
