@@ -54,7 +54,7 @@ This is the difference between reactive security (waiting for alerts) and **acti
 - **Deduplication Engine** -- Detects IPs already in CrowdSec, eliminating redundant processing and API calls
 - **Normalization Layer** -- Strips comments, validates CIDR blocks, removes duplicates, enforces consistent formatting across all feeds
 - **Real-Time Sync** -- No caching, no delays. Every import is a complete refresh with live threat data
-- **32 Threat Feeds** -- IPsum, Spamhaus, Blocklist.de, Firehol, Abuse.ch, Emerging Threats, Binary Defense, DShield, AbuseIPDB, StopForumSpam, Tor nodes, scanner IPs, and more
+- **33 Threat Feeds** -- IPsum, Spamhaus, Blocklist.de, Firehol, Abuse.ch, Emerging Threats, Binary Defense, DShield, AbuseIPDB, StopForumSpam, Tor nodes, scanner IPs, and more
 - **Per-Feed Control** -- Enable or disable individual blocklists via environment variables
 - **Allowlist Support** -- Three-tier system: static IP lists, CIDR ranges, and provider-specific exceptions (GitHub IPs)
 - **Built-in Scheduler** -- Long-lived daemon mode with `INTERVAL=3600`. Graceful SIGTERM/SIGINT shutdown
@@ -383,7 +383,7 @@ For v4.0 readiness, choose `PRESET=server`, `max`, or `embedded` explicitly for 
 
 ## Supported Blocklists
 
-crowdsec-blocklist-import pulls from 32 threat intelligence sources:
+The importer supports 33 built-in feeds. The table groups related feeds by provider.
 
 | Source | Purpose | Type |
 |--------|---------|------|
@@ -404,6 +404,7 @@ crowdsec-blocklist-import pulls from 32 threat intelligence sources:
 | **GreenSnow** | Attacker IPs | Threats |
 | **StopForumSpam** | Forum spam sources | Spam |
 | **Sentinel** | Turris greylist (community-sourced threat intelligence) | Threats |
+| **NetAPI honeypot attackers** | IP addresses observed attacking NetAPI honeypots (opt-in, off by default) | Threats |
 | **Data-Shield IPv4** | Curated malicious IPv4 registry (duggytuxy; opt-in, off by default) | Threats |
 | **Avastel proxy bot IPs** | Daily proxy-infrastructure blocklist, provider confidence-filtered (antoinevastel; opt-in, off by default) | Proxies |
 | **Tor Exit Nodes** | Tor network exit points | Privacy |

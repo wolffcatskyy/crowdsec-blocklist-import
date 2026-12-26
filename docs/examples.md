@@ -415,8 +415,7 @@ sudo /usr/local/bin/docker logs blocklist-import
 
 ## Selective Sources
 
-Enable or disable specific blocklist sources. All sources default to enabled.
-Use `ENABLE_<SOURCE>=false` to disable individual feeds.
+Use `ENABLE_<SOURCE>=false` to disable individual feeds. See the [configuration reference](config-reference.md#blocklist-toggle-switches) for defaults and preset behavior.
 
 ```yaml
 services:
@@ -436,7 +435,6 @@ services:
       ENABLE_TOR: "false"
       ENABLE_SCANNERS: "false"
 
-      # All other sources remain enabled by default
     networks:
       - crowdsec-net
 
@@ -445,7 +443,7 @@ networks:
     driver: bridge
 ```
 
-**Available source toggles (all default to `true`):**
+**Example source toggles**
 
 | Variable | Source |
 |----------|--------|
@@ -459,6 +457,7 @@ networks:
 | `ENABLE_DSHIELD` | DShield top attackers |
 | `ENABLE_BLOCKLIST_DE` | Blocklist.de |
 | `ENABLE_GREENSNOW` | GreenSnow attacker IPs |
+| `ENABLE_NETAPI` | NetAPI honeypot attackers |
 | `ENABLE_BRUTEFORCE_BLOCKER` | Bruteforce Blocker |
 | `ENABLE_STAMPARM_IPSUM` | Stamparm IPsum |
 | `ENABLE_ABUSE_IPDB` | Abuse IPDB |
