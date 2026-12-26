@@ -614,6 +614,7 @@ _ALWAYS_OFF_FEEDS: set[str] = {
 _OPT_IN_FEEDS: set[str] = {
     "enable_data_shield",       # Data-Shield IPv4 (duggytuxy)
     "enable_avastel",           # Avastel proxy bot IPs (antoinevastel)
+    "enable_netapi",            # NetAPI honeypot attackers (requested opt-in, #132)
 }
 
 
@@ -1214,9 +1215,9 @@ class Config:
     # Exit non-zero when any enabled feed fails to fetch (default: false)
     fail_on_dead_feed: bool = False
 
-    # Blocklist enables (all enabled by default except enable_data_shield
-    # and enable_avastel, explicit opt-in feeds that stay off unless their
-    # ENABLE_* var is set true)
+    # Blocklist enables (all enabled by default except the explicit opt-in
+    # feeds in _OPT_IN_FEEDS, which stay off unless their ENABLE_* var is
+    # set true)
     enable_ipsum: bool = True
     enable_spamhaus: bool = True
     enable_blocklist_de: bool = True
@@ -1239,7 +1240,7 @@ class Config:
     enable_cybercrime_tracker: bool = True
     enable_vxvault: bool = True
     enable_sentinel: bool = True
-    enable_netapi: bool = True
+    enable_netapi: bool = False
     enable_data_shield: bool = False
     enable_avastel: bool = False
 

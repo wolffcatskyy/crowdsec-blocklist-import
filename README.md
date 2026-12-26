@@ -404,7 +404,7 @@ The importer supports 33 built-in feeds. The table groups related feeds by provi
 | **GreenSnow** | Attacker IPs | Threats |
 | **StopForumSpam** | Forum spam sources | Spam |
 | **Sentinel** | Turris greylist (community-sourced threat intelligence) | Threats |
-| **NetAPI honeypot attackers** | IP addresses observed attacking NetAPI honeypots | Threats |
+| **NetAPI honeypot attackers** | IP addresses observed attacking NetAPI honeypots (opt-in, off by default) | Threats |
 | **Data-Shield IPv4** | Curated malicious IPv4 registry (duggytuxy; opt-in, off by default) | Threats |
 | **Avastel proxy bot IPs** | Daily proxy-infrastructure blocklist, provider confidence-filtered (antoinevastel; opt-in, off by default) | Proxies |
 | **Tor Exit Nodes** | Tor network exit points | Privacy |

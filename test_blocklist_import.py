@@ -2618,7 +2618,7 @@ class TestPresets:
         assert cfg.enable_blocklist_de is True
         assert cfg.enable_firehol_level1 is True
         assert cfg.enable_firehol_level2 is True
-        assert cfg.enable_netapi is True
+        assert cfg.enable_netapi is False
 
     def test_max_keeps_legacy_all_on(self, clean_env, monkeypatch):
         monkeypatch.setenv("PRESET", "max")
