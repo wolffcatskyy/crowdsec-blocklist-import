@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 
 ### Fixed
 
+- **Helm chart pods start with the default `runAsNonRoot: true`** (#140) - The image set its user by name (`USER blocklist`), which the kubelet cannot check against `runAsNonRoot`, so the container was refused with `CreateContainerConfigError`. The image now uses the numeric `1000:1000`, the same UID and GID as before, and the chart sets `runAsUser` and `runAsGroup` to match, so it also works with images already published.
+
 - **Existing-decisions fetch no longer OOMs at large decision counts** (#134) - `get_existing_ips()` and the bouncer fallback now stream-parse the `/v1/decisions` response one object at a time, keeping only `(value, duration)` pairs, instead of materializing the response text, every parsed decision dict, and the tuple list at once. Peak startup memory at 500,000 decisions drops from roughly 412 MiB to roughly 90 MiB in local measurement. The fetch ceiling is configurable via `EXISTING_DECISIONS_LIMIT` (default `500000`, unchanged); returning exactly that many decisions now logs a truncation warning instead of silently truncating the deduplication list.
 
 ### Removed
