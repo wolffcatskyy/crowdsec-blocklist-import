@@ -100,6 +100,19 @@ env:
       secretKeyRef:
         name: {{ include "crowdsec-blocklist-import.secretName" $root }}
         key: CROWDSEC_LAPI_KEY
+  {{- /* extraEnv wins, so existing workarounds do not render duplicate names. */}}
+  {{- $extraNames := dict }}
+  {{- range $root.Values.extraEnv }}{{- $_ := set $extraNames .name true }}{{- end }}
+  {{- range $name := list "CROWDSEC_MACHINE_ID" "CROWDSEC_MACHINE_PASSWORD" }}
+  {{- if not (hasKey $extraNames $name) }}
+  - name: {{ $name }}
+    valueFrom:
+      secretKeyRef:
+        name: {{ include "crowdsec-blocklist-import.secretName" $root }}
+        key: {{ $name }}
+        optional: true
+  {{- end }}
+  {{- end }}
   - name: ABUSEIPDB_API_KEY
     valueFrom:
       secretKeyRef:

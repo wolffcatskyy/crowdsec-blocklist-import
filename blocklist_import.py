@@ -568,6 +568,15 @@ BLOCKLIST_SOURCES: list[BlocklistSource] = [
         ],
         enabled_key="enable_scanners",
     ),
+    BlocklistSource(
+        name="NetAPI honeypot attackers",
+        license="CC-BY-4.0",
+        attribution_required=True,
+        commercial_ok=True,
+        license_note="Own honeypot data of NetAPI (netapi.com); credit NetAPI on redistribution",
+        url="https://netapi.com/api2/netapi-compromised-ips.txt",
+        enabled_key="enable_netapi",
+    ),
 ]
 
 # =============================================================================
@@ -622,6 +631,7 @@ _ALWAYS_OFF_FEEDS: set[str] = {
 _OPT_IN_FEEDS: set[str] = {
     "enable_data_shield",       # Data-Shield IPv4 (duggytuxy)
     "enable_avastel",           # Avastel proxy bot IPs (antoinevastel)
+    "enable_netapi",            # NetAPI honeypot attackers (requested opt-in, #132)
 }
 
 
@@ -697,6 +707,7 @@ FEED_CONFIDENCE_DEFAULTS: dict[str, int] = {
     "ipsum-level4": 85,
     "emerging-threats": 85,
     "dshield": 85,
+    "netapi-honeypot-attackers": 85,
     "cybercrime-tracker": 80,
     "dshield-top-attackers": 80,
     "binary-defense": 75,
@@ -1221,9 +1232,9 @@ class Config:
     # Exit non-zero when any enabled feed fails to fetch (default: false)
     fail_on_dead_feed: bool = False
 
-    # Blocklist enables (all enabled by default except enable_data_shield
-    # and enable_avastel, explicit opt-in feeds that stay off unless their
-    # ENABLE_* var is set true)
+    # Blocklist enables (all enabled by default except the explicit opt-in
+    # feeds in _OPT_IN_FEEDS, which stay off unless their ENABLE_* var is
+    # set true)
     enable_ipsum: bool = True
     enable_spamhaus: bool = True
     enable_blocklist_de: bool = True
@@ -1246,6 +1257,7 @@ class Config:
     enable_cybercrime_tracker: bool = True
     enable_vxvault: bool = True
     enable_sentinel: bool = True
+    enable_netapi: bool = False
     enable_data_shield: bool = False
     enable_avastel: bool = False
 
@@ -1406,6 +1418,7 @@ class Config:
             enable_cybercrime_tracker=get_bool("ENABLE_CYBERCRIME_TRACKER", feed_default("enable_cybercrime_tracker")),
             enable_vxvault=get_bool("ENABLE_VXVAULT", feed_default("enable_vxvault")),
             enable_sentinel=get_bool("ENABLE_SENTINEL", feed_default("enable_sentinel")),
+            enable_netapi=get_bool("ENABLE_NETAPI", feed_default("enable_netapi")),
             enable_data_shield=get_bool("ENABLE_DATA_SHIELD", feed_default("enable_data_shield")),
             enable_avastel=get_bool("ENABLE_AVASTEL", feed_default("enable_avastel"))
         )
