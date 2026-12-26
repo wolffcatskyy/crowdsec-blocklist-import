@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 
 ### Fixed
 
+- **Covered ranges are deduplicated** (thanks @Kariton) - IPs and subnets already inside another imported CIDR are now skipped, for IPv4 and IPv6, keeping feed priority.
+
 - **DShield feeds no longer flood parse errors** (#135) - `block.txt` rows are tab-delimited start/end/netmask tables, but the source was configured for space-separated field extraction, so every column was parsed as a candidate value: each run logged roughly a hundred parse errors from the two DShield feeds and imported a redundant single-IP decision for each range's end address alongside the range itself. DShield rows are now validated as start/end/netmask and imported as exactly the published CIDR (the top 20 attacking /24s), and DShield Top Attackers now splits its `IP<TAB>hostname` rows on the tab so hostnames are ignored. A range row whose columns disagree counts as one parse error and imports nothing. If you disabled `ENABLE_DSHIELD` because of the error noise, it is safe to re-enable.
 
 - **Helm chart passes machine credentials** (#141) - New `secrets.crowdsecMachineId` and `secrets.crowdsecMachinePassword`, read from the chart Secret or `existingSecret` so decisions can be written. Entries with the same names in `extraEnv` still take precedence.
@@ -26,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 ### Added
 
 - **NetAPI honeypot attackers feed** (#132, thanks @Kariton) - Opt-in: set `ENABLE_NETAPI=true`. CC BY 4.0, credit NetAPI on redistribution.
+
+- **OffSeq Mirage feed (opt-in)** - New source requested in issue #130: the OffSeq Mirage community feed, daily honeypot attacker IPv4s (CC BY 4.0). An address is listed only after 3+ sensors in 2+ networks saw it within 7 days and expires 7 days after its last activity; VPN/Tor exits and research scanners are excluded upstream. Explicit opt-in: `ENABLE_OFFSEQ_MIRAGE` stays off under every preset (including `max`), `BLOCKLISTS_OPT_IN` mode, and the legacy all-on default. Default confidence 65; override with `FEED_CONFIDENCE="offseq-mirage=NN"`.
 
 - **Avastel proxy bot IPs feed (opt-in)** - New source: antoinevastel's daily 8-day proxy-bot blocklist (~300 CIDRs over residential, datacenter, ISP, and public proxy infrastructure; MIT license), following the suitability review promised in issue #114. Only the provider's blocking tier is imported: rows below confidence 1.0, which the provider flags as mixed traffic, are filtered out during parsing, and his high-volume 1-day list (explicitly not for blocking) is not used. Proxies are shared infrastructure, so expect legitimate-user overlap. It is an explicit opt-in feed: `ENABLE_AVASTEL` stays off under every preset (including `max`), `BLOCKLISTS_OPT_IN` mode, and the legacy all-on default - only `ENABLE_AVASTEL=true` enables it. Default confidence 50; override with `FEED_CONFIDENCE="avastel-proxy-bot-ips=NN"`.
 
