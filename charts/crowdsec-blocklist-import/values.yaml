@@ -79,18 +79,22 @@ config:
 # from these values unless existingSecret is set.
 secrets:
   crowdsecLapiKey: ""
+  # Machine credentials, used to write decisions (cscli machines add).
+  crowdsecMachineId: ""
+  crowdsecMachinePassword: ""
   abuseipdbApiKey: ""
   webhookUrl: ""
 
 # Name of an existing Secret to use instead of `secrets`. Expected keys:
-# CROWDSEC_LAPI_KEY (required), ABUSEIPDB_API_KEY (optional),
+# CROWDSEC_LAPI_KEY (required), CROWDSEC_MACHINE_ID and
+# CROWDSEC_MACHINE_PASSWORD (to write decisions), ABUSEIPDB_API_KEY (optional),
 # WEBHOOK_URL (optional).
 existingSecret: ""
 
 # Extra environment variables appended to the container spec.
 extraEnv: []
-  # - name: CROWDSEC_MACHINE_ID
-  #   value: ""
+  # - name: CROWDSEC_MACHINE_PASSWORD_FILE
+  #   value: "/path/to/local_api_credentials.yaml"
 
 podAnnotations: {}
 podLabels: {}
