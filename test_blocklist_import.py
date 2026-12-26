@@ -617,6 +617,7 @@ class TestDShieldFeeds:
 
     def test_builtin_source_definitions(self, dshield, top_attackers):
         assert dshield.range_fields == (0, 1, 2)
+        assert dshield.range_prefix == 24
         assert dshield.extract_field is None
         assert top_attackers.extract_field == 0
         assert top_attackers.field_separator == "\t"
@@ -666,13 +667,16 @@ class TestDShieldFeeds:
                 assert list(extract_ips_from_line(line, errors, src)) == []
             assert errors == {}
 
-    def test_range_row_non_24_prefix(self, dshield):
+    @pytest.mark.parametrize("line", [
+        "203.0.113.0\t203.0.113.127\t25\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "1.2.2.0\t1.2.3.255\t23\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "0.0.0.0\t255.255.255.255\t0\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "2606:4700::\t2606:4700::ff\t120\t10\tEXAMPLE\tUS\ta@example.com",
+    ])
+    def test_builtin_block_feed_accepts_only_ipv4_24(self, dshield, line):
         errors = {}
-        ips = list(extract_ips_from_line(
-            "203.0.113.0\t203.0.113.127\t25\t10\tEXAMPLE\tUS\tabuse@example.com",
-            errors, dshield))
-        assert ips == ["203.0.113.0/25"]
-        assert errors == {}
+        assert list(extract_ips_from_line(line, errors, dshield)) == []
+        assert sum(errors.values()) == 1
 
     def test_range_row_whitespace_separated(self, dshield):
         errors = {}
@@ -3331,6 +3335,156 @@ class TestStructuredDedupAndConsolidation:
             {"ips": c.kwargs["ips"], "scenario": c.kwargs["scenario"]}
             for c in lapi.add_decisions.call_args_list
         ]
+
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_cidr_covers_hosts_in_either_order_and_later_feeds(self, monkeypatch, consolidate):
+        cfg = self._make_config(consolidate)
+        high = BlocklistSource(name="HighFeed", preset_values=[
+            "5.6.7.1", "5.6.7.0/25", "5.6.7.127", "5.6.7.128",
+            "2001:db8::/64", "2001:db8::1", "2001:db8:0:1::1",
+        ])
+        low = BlocklistSource(name="LowFeed", preset_values=["5.6.7.2", "2001:db8::2", "9.8.7.6"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [low, high])
+        lapi = self._make_lapi()
+        stats = self._run(cfg, lapi, monkeypatch)
+
+        assert self._calls(lapi) == [
+            {"ips": ["5.6.7.0/25", "5.6.7.128", "2001:db8::/64", "2001:db8:0:1::1"],
+             "scenario": "external/blocklist-import/highfeed/c90"},
+            {"ips": ["9.8.7.6"], "scenario": "external/blocklist-import/lowfeed/c40"},
+        ]
+        assert stats.total_ips == stats.new_ips == stats.imported_ok == 5
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_only_strict_supernets_cover_subnets(self, reverse):
+        values = [
+            "5.6.7.0/26", "5.6.7.64/26", "5.6.7.0/25", "5.6.7.127/32",
+            "5.6.7.128/26", "5.6.7.192/26",
+            "2001:db8::/64", "2001:db8::/80", "2001:db8::1/128", "2001:db8:0:1::/64",
+        ]
+        if reverse:
+            values.reverse()
+        # The adjacent /26s outside the /25 must stay separate.
+        retained = {"5.6.7.0/25", "5.6.7.128/26", "5.6.7.192/26", "2001:db8::/64", "2001:db8:0:1::/64"}
+        new, refreshed = bi._NetworkCoverage().filter_feed(values, [], None)
+        assert new == [value for value in values if value in retained]
+        assert refreshed == []
+
+    def test_subnet_coverage_preserves_feed_priority(self, monkeypatch):
+        high = BlocklistSource(name="HighFeed", preset_values=["5.6.7.0/25", "2001:db8::/64"])
+        low = BlocklistSource(name="LowFeed", preset_values=["5.6.7.0/24", "2001:db8::/80"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [low, high])
+        lapi = self._make_lapi()
+        stats = self._run(self._make_config(True), lapi, monkeypatch)
+        assert self._calls(lapi) == [
+            {"ips": ["5.6.7.0/25", "2001:db8::/64"], "scenario": "external/blocklist-import/highfeed/c90"},
+            {"ips": ["5.6.7.0/24"], "scenario": "external/blocklist-import/lowfeed/c40"},
+        ]
+        assert stats.total_ips == stats.imported_ok == 3
+
+    def test_refreshing_supernet_must_fit_budget_to_cover_subnet(self):
+        new = ["5.6.7.128/25"]
+        refreshed = ["5.6.7.0/24", "9.8.7.0/24"]
+        assert bi._NetworkCoverage().filter_feed(new, refreshed, 1) == (new, refreshed)
+        assert bi._NetworkCoverage().filter_feed(new, refreshed, 2) == ([], refreshed)
+
+    @pytest.mark.parametrize("budget,expected", [
+        (1, ["5.6.7.1"]),
+        (2, ["5.6.7.0/24", "9.8.7.6"]),
+    ])
+    def test_covering_cidr_must_fit_budget(self, monkeypatch, budget, expected):
+        cfg = self._make_config()
+        cfg.max_decisions = budget
+        source = BlocklistSource(name="HighFeed", preset_values=["5.6.7.1", "5.6.7.0/24", "9.8.7.6"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        lapi = self._make_lapi()
+        stats = self._run(cfg, lapi, monkeypatch)
+        assert self._calls(lapi)[0]["ips"] == expected
+        assert stats.imported_ok == budget
+
+    def test_freed_slot_brings_another_covering_network_into_budget(self, monkeypatch):
+        cfg = self._make_config()
+        cfg.max_decisions = 3
+        source = BlocklistSource(name="HighFeed", preset_values=[
+            "5.6.7.1", "9.8.7.1", "5.6.7.0/24", "9.8.7.0/24", "2.3.4.5",
+        ])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        lapi = self._make_lapi()
+        self._run(cfg, lapi, monkeypatch)
+        assert self._calls(lapi)[0]["ips"] == ["5.6.7.0/24", "9.8.7.0/24", "2.3.4.5"]
+
+    def test_refresh_and_new_hosts_share_coverage(self, monkeypatch):
+        cfg = self._make_config()
+        source = BlocklistSource(name="HighFeed", preset_values=[
+            "5.6.7.1", "5.6.7.0/24", "9.8.7.1", "9.8.7.0/24", "2.3.4.5",
+        ])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        lapi = self._make_lapi()
+        lapi.get_existing_ips.return_value = [
+            ("5.6.7.1", timedelta(minutes=5)), ("9.8.7.0/24", timedelta(minutes=5)),
+            ("2.3.4.0/24", timedelta(hours=4)),
+        ]
+        stats = self._run(cfg, lapi, monkeypatch)
+        assert self._calls(lapi)[0]["ips"] == ["5.6.7.0/24", "2.3.4.5", "9.8.7.0/24"]
+        assert (stats.new_ips, stats.refreshed_ips) == (2, 1)
+
+    @pytest.mark.parametrize("consolidate", [False, True])
+    def test_failed_network_write_cannot_suppress_later_host(self, monkeypatch, consolidate):
+        high = BlocklistSource(name="HighFeed", preset_values=["5.6.7.0/24"])
+        low = BlocklistSource(name="LowFeed", preset_values=["5.6.7.1"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [high, low])
+        lapi = self._make_lapi()
+        lapi.add_decisions.side_effect = [(0, 1), (1, 0)]
+        stats = self._run(self._make_config(consolidate), lapi, monkeypatch)
+        assert self._calls(lapi)[1]["ips"] == ["5.6.7.1"]
+        assert stats.imported_failed == stats.imported_ok == 1
+
+    def test_coverage_after_allowlist_and_before_metrics(self, monkeypatch, dummy_source, session_mock):
+        cfg = self._make_config()
+        cfg.allow_list = ["5.6.7.128/25"]
+        cfg.allowlist_github = False
+        session_mock.get.return_value.status_code = 200
+        session_mock.get.return_value.iter_lines.return_value = [
+            b"5.6.7.0/24", b"5.6.7.1", b"9.8.7.1", b"9.8.7.0/24",
+        ]
+        lapi = self._make_lapi()
+        metrics = MagicMock()
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [dummy_source])
+        monkeypatch.setattr(bi, "create_http_session", lambda *a, **kw: session_mock)
+        monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
+        monkeypatch.setattr(bi, "get_metrics", lambda: metrics)
+        stats = bi.run_import(cfg, logging.getLogger("test_network_coverage"))
+        assert self._calls(lapi)[0]["ips"] == ["5.6.7.1", "9.8.7.0/24"]
+        assert stats.imported_ok == 2
+        assert metrics.record_source_success.call_args.kwargs["new_ip_count"] == 2
+        assert metrics.record_source_success.call_args.kwargs["entry_count"] == 4
+
+    @pytest.mark.parametrize("dry_run", [True, False])
+    def test_legacy_consolidation_counts_only_uncovered_hosts(self, monkeypatch, dry_run):
+        cfg = self._make_config(True)
+        cfg.scenario_format = "legacy"
+        cfg.dry_run = dry_run
+        networks = BlocklistSource(name="Networks", preset_values=["5.6.7.0/24"])
+        hosts = BlocklistSource(name="Hosts", preset_values=["5.6.7.1", "9.8.7.6"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [networks, hosts])
+        lapi = self._make_lapi()
+        stats = self._run(cfg, lapi, monkeypatch)
+        assert stats.imported_ok == 2
+        if dry_run:
+            lapi.add_decisions.assert_not_called()
+        else:
+            assert self._calls(lapi) == [
+                {"ips": ["5.6.7.0/24", "9.8.7.6"], "scenario": "external/blocklist (all sources)"},
+            ]
+
+    def test_lower_confidence_network_preserves_higher_confidence_host(self, monkeypatch):
+        high = BlocklistSource(name="HighFeed", preset_values=["5.6.7.1"])
+        low = BlocklistSource(name="LowFeed", preset_values=["5.6.7.0/24"])
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [low, high])
+        lapi = self._make_lapi()
+        self._run(self._make_config(True), lapi, monkeypatch)
+        assert self._calls(lapi)[0]["ips"] == ["5.6.7.1"]
+        assert self._calls(lapi)[1]["ips"] == ["5.6.7.0/24"]
 
     def test_shared_ip_gets_highest_confidence(self, monkeypatch):
         cfg = self._make_config()
