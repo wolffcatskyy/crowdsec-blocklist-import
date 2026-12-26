@@ -61,7 +61,7 @@ except ImportError:
         """Stub if python-dotenv is not installed."""
         pass
 
-__version__ = "3.9.0"
+__version__ = "3.10.0"
 
 
 def get_lapi_user_agent() -> str:

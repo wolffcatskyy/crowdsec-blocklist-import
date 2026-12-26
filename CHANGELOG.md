@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 ---
 ## [Unreleased]
 
+## [3.10.0] — 2026-12-26
+
 ### Fixed
 
 - **Covered ranges are deduplicated** (thanks @Kariton) - IPs and subnets already inside another imported CIDR are now skipped, for IPv4 and IPv6, keeping feed priority.
