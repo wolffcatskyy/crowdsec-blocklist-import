@@ -88,6 +88,19 @@ sort order: the feature has no per-IP signal to pick a feed by, only
 per-feed.) In legacy mode the processing order is unchanged from earlier
 releases.
 
+Within a feed, the importer skips individual IPs and subnets covered by
+a larger IPv4 or IPv6 network, regardless of entry order. For example,
+`192.0.2.0/24` covers both `192.0.2.128/25` and `192.0.2.42`. Adjacent
+networks stay separate. These rules also apply to refreshes.
+
+Only networks within the remaining decision budget count toward coverage.
+A network selected earlier in the same run also covers IPs and subnets in
+later feeds. A later network never displaces a higher-confidence decision.
+
+The importer leaves existing LAPI decisions intact. Their remaining
+lifetimes and decision types can differ, so existing ranges alone do
+not suppress new IPs or subnets.
+
 ## Upstream sharing
 
 Imported alerts are **not** sent upstream as CrowdSec community signals.
