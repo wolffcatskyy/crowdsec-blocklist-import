@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 
 ### Fixed
 
+- **DShield feeds no longer flood parse errors** (#135) - `block.txt` rows are tab-delimited start/end/netmask tables, but the source was configured for space-separated field extraction, so every column was parsed as a candidate value: each run logged roughly a hundred parse errors from the two DShield feeds and imported a redundant single-IP decision for each range's end address alongside the range itself. DShield rows are now validated as start/end/netmask and imported as exactly the published CIDR (the top 20 attacking /24s), and DShield Top Attackers now splits its `IP<TAB>hostname` rows on the tab so hostnames are ignored. A range row whose columns disagree counts as one parse error and imports nothing. If you disabled `ENABLE_DSHIELD` because of the error noise, it is safe to re-enable.
+
 - **Helm chart passes machine credentials** (#141) - New `secrets.crowdsecMachineId` and `secrets.crowdsecMachinePassword`, read from the chart Secret or `existingSecret` so decisions can be written. Entries with the same names in `extraEnv` still take precedence.
 
 - **Helm Deployment restarts when settings change** (#142) - Checksum annotations on the pod template roll the pod when the ConfigMap or chart-managed Secret changes. With `existingSecret`, restart the Deployment after editing it.

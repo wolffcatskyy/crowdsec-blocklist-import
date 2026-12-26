@@ -600,6 +600,137 @@ class TestExtractIpsFromLine:
         assert "203.0.113.0/24" in ips
 
 
+class TestDShieldFeeds:
+    """Issue #135: DShield range rows and tab-delimited top attackers.
+
+    Fixture rows are shaped like the live feeds: block.txt has a long
+    '#' header followed by tab-delimited start/end/netmask/attacks/
+    name/country/contact rows (the name column may contain spaces or
+    be '-'), and top10-2.txt has no header, just IP<TAB>hostname rows.
+    """
+
+    @pytest.fixture()
+    def dshield(self):
+        return next(s for s in bi.BLOCKLIST_SOURCES if s.name == "DShield")
+
+    @pytest.fixture()
+    def top_attackers(self):
+        return next(s for s in bi.BLOCKLIST_SOURCES
+                    if s.name == "DShield Top Attackers")
+
+    def test_builtin_source_definitions(self, dshield, top_attackers):
+        assert dshield.range_fields == (0, 1, 2)
+        assert dshield.range_prefix == 24
+        assert dshield.extract_field is None
+        assert top_attackers.extract_field == 0
+        assert top_attackers.field_separator == "\t"
+
+    def test_block_txt_sample(self, dshield):
+        lines = [
+            "#",
+            "#   DShield.org Recommended Block List",
+            "#    Columns (tab delimited):",
+            "#    (1) start of netblock",
+            "",
+            "66.132.159.0\t66.132.159.255\t24\t351\t-\t-\t-",
+            "156.225.1.0\t156.225.1.255\t24\t331\t"
+            "OCTL-AS-AP OceanBlue Cloud Technology Limited\tHK\t"
+            "sam.yang@oceanbluecloud.com",
+            "200.138.46.0\t200.138.46.255\t24\t315\tV tal\tBR\t"
+            "ld-numeracaoip@oi.net.br",
+        ]
+        errors = {}
+        ips = []
+        for line in lines:
+            ips.extend(extract_ips_from_line(line, errors, dshield))
+        assert ips == ["66.132.159.0/24", "156.225.1.0/24",
+                       "200.138.46.0/24"]
+        assert errors == {}
+
+    def test_top_attackers_sample(self, top_attackers):
+        lines = [
+            "23.94.68.19\t23-94-68-19-host.colocrossing.com.",
+            "79.124.62.230\thosting-by.4cloud.mobi.",
+            "204.76.203.212\thosted-by.pfcloud.io.",
+        ]
+        errors = {}
+        ips = []
+        for line in lines:
+            ips.extend(extract_ips_from_line(line, errors, top_attackers))
+        assert ips == ["23.94.68.19", "79.124.62.230", "204.76.203.212"]
+        assert errors == {}
+
+    def test_comments_and_blanks_are_not_errors(self, dshield,
+                                                top_attackers):
+        plain = BlocklistSource("T", "http://x.com", "enable_ipsum",
+                                comment_char="#")
+        for src in (plain, dshield, top_attackers):
+            errors = {}
+            for line in ("# comment", "#", "", "   "):
+                assert list(extract_ips_from_line(line, errors, src)) == []
+            assert errors == {}
+
+    @pytest.mark.parametrize("line", [
+        "203.0.113.0\t203.0.113.127\t25\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "1.2.2.0\t1.2.3.255\t23\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "0.0.0.0\t255.255.255.255\t0\t10\tEXAMPLE\tUS\tabuse@example.com",
+        "2606:4700::\t2606:4700::ff\t120\t10\tEXAMPLE\tUS\ta@example.com",
+    ])
+    def test_builtin_block_feed_accepts_only_ipv4_24(self, dshield, line):
+        errors = {}
+        assert list(extract_ips_from_line(line, errors, dshield)) == []
+        assert sum(errors.values()) == 1
+
+    def test_range_row_whitespace_separated(self, dshield):
+        errors = {}
+        ips = list(extract_ips_from_line(
+            "156.225.1.0 156.225.1.255 24 331 EXAMPLE HK abuse@example.com",
+            errors, dshield))
+        assert ips == ["156.225.1.0/24"]
+        assert errors == {}
+
+    @pytest.mark.parametrize("line", [
+        # end does not match start/prefix
+        "156.225.1.0\t156.225.1.254\t24\t331\tEXAMPLE\tHK\tabuse@example.com",
+        # start is not the network address for the prefix
+        "156.225.1.1\t156.225.1.255\t24\t331\tEXAMPLE\tHK\tabuse@example.com",
+        # prefix out of range / not an integer
+        "156.225.1.0\t156.225.1.255\t33\t331\tEXAMPLE\tHK\tabuse@example.com",
+        "156.225.1.0\t156.225.1.255\t255.255.255.0\t331\tEXAMPLE\tHK\tx@y.z",
+        # missing columns
+        "156.225.1.0\t156.225.1.255",
+        "156.225.1.0",
+        # unparseable start/end
+        "not-an-ip\t156.225.1.255\t24\t331\tEXAMPLE\tHK\tabuse@example.com",
+        "156.225.1.0\tnot-an-ip\t24\t331\tEXAMPLE\tHK\tabuse@example.com",
+    ])
+    def test_malformed_range_row_is_one_error_no_fallback(self, dshield,
+                                                          line):
+        errors = {}
+        ips = list(extract_ips_from_line(line, errors, dshield))
+        # Fail closed: nothing imported, start/end not kept as singles.
+        assert ips == []
+        assert sum(errors.values()) == 1
+
+    def test_private_range_filtered_without_error(self, dshield):
+        errors = {}
+        ips = list(extract_ips_from_line(
+            "192.168.1.0\t192.168.1.255\t24\t10\tEXAMPLE\tUS\tabuse@example.com",
+            errors, dshield))
+        assert ips == []
+        assert errors == {}
+
+    def test_malformed_data_token_still_counts_as_error(self):
+        src = BlocklistSource("T", "http://x.com", "enable_ipsum",
+                              comment_char="#", extract_field=0,
+                              field_separator="\t")
+        errors = {}
+        ips = list(extract_ips_from_line("not-an-ip\thost.example.com.",
+                                         errors, src))
+        assert ips == []
+        assert errors == {"not-an-ip": 1}
+
+
 # ===========================================================================
 # 4. Allowlist
 # ===========================================================================
