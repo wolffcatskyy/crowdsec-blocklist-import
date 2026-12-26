@@ -3,7 +3,7 @@
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/wolffcatskyy?label=Sponsor&logo=github&color=ea4aaa)](https://github.com/sponsors/wolffcatskyy)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/wolffcatskyy)
 
-**Import 33 threat intelligence feeds into CrowdSec with automatic deduplication, normalization, and real-time sync.**
+**Import 34 threat intelligence feeds into CrowdSec with automatic deduplication, normalization, and real-time sync.**
 
 > [!WARNING]
 > **Defaults are changing in v4.0.0.** Today, with no configuration, every feed is enabled. v4.0.0 will switch the no-config fallback to `PRESET=server` (a conservative, high-confidence set). Set `PRESET=max` to keep the current behavior, or `PRESET=embedded` for UDM/UDR-class devices. v3.9 adds `PRESET=`, per-feed health metrics, `FAIL_ON_DEAD_FEED`, and per-feed license metadata in `--list-sources` - see the [changelog](CHANGELOG.md).
@@ -40,7 +40,7 @@ Most blocklist tools suffer from a critical flaw: **staleness**. They fetch bloc
 
 **crowdsec-blocklist-import solves this:**
 
-- **Fresh IPs propagate instantly** -- New threats from 33 feeds hit your network within minutes, not days
+- **Fresh IPs propagate instantly** -- New threats from 34 feeds hit your network within minutes, not days
 - **Expired threats are removed immediately** -- Recovered IPs are automatically delisted, not held for weeks
 - **No cron delays** -- Run hourly or on-demand via built-in scheduler
 - **No stale drift** -- Every sync is a complete refresh; no orphaned entries linger
@@ -54,7 +54,7 @@ This is the difference between reactive security (waiting for alerts) and **acti
 - **Deduplication Engine** -- Detects IPs already in CrowdSec, eliminating redundant processing and API calls
 - **Normalization Layer** -- Strips comments, validates CIDR blocks, removes duplicates, enforces consistent formatting across all feeds
 - **Real-Time Sync** -- No caching, no delays. Every import is a complete refresh with live threat data
-- **33 Threat Feeds** -- IPsum, Spamhaus, Blocklist.de, Firehol, Abuse.ch, Emerging Threats, Binary Defense, DShield, AbuseIPDB, StopForumSpam, Tor nodes, scanner IPs, and more
+- **34 Threat Feeds** -- IPsum, Spamhaus, Blocklist.de, Firehol, Abuse.ch, Emerging Threats, Binary Defense, DShield, AbuseIPDB, StopForumSpam, Tor nodes, scanner IPs, and more
 - **Per-Feed Control** -- Enable or disable individual blocklists via environment variables
 - **Allowlist Support** -- Three-tier system: static IP lists, CIDR ranges, and provider-specific exceptions (GitHub IPs)
 - **Built-in Scheduler** -- Long-lived daemon mode with `INTERVAL=3600`. Graceful SIGTERM/SIGINT shutdown
@@ -383,7 +383,7 @@ For v4.0 readiness, choose `PRESET=server`, `max`, or `embedded` explicitly for 
 
 ## Supported Blocklists
 
-The importer supports 33 built-in feeds. The table groups related feeds by provider.
+The importer supports 34 built-in feeds. The table groups related feeds by provider.
 
 | Source | Purpose | Type |
 |--------|---------|------|
@@ -407,6 +407,7 @@ The importer supports 33 built-in feeds. The table groups related feeds by provi
 | **NetAPI honeypot attackers** | IP addresses observed attacking NetAPI honeypots (opt-in, off by default) | Threats |
 | **Data-Shield IPv4** | Curated malicious IPv4 registry (duggytuxy; opt-in, off by default) | Threats |
 | **Avastel proxy bot IPs** | Daily proxy-infrastructure blocklist, provider confidence-filtered (antoinevastel; opt-in, off by default) | Proxies |
+| **OffSeq Mirage** | Multi-sensor honeypot attacker IPs, rebuilt daily (CC BY 4.0; opt-in, off by default) | Threats |
 | **Tor Exit Nodes** | Tor network exit points | Privacy |
 | **Scanner IPs** | Shodan, Censys, Internet scanners | Scanners |
 
