@@ -369,6 +369,8 @@ ALLOWLIST="1.2.3.4,5.6.7.8,192.168.0.0/16,10.0.0.0/8"
 ALLOWLIST_GITHUB=true
 ```
 
+CrowdSec's own allowlists (`cscli allowlists`) are read from LAPI at the start of each run and applied together with the settings above. If they cannot be read, the run imports nothing. Set `ALLOWLIST_CROWDSEC=false` to turn this off.
+
 ### Gateway and firewall bouncer safety
 
 On a gateway, a firewall bouncer configured to filter forwarded traffic can also block outbound connections from LAN hosts or containers. The affected traffic depends on the bouncer's rules and chain configuration; not every nftables deployment filters the forward chain. See the [firewall bouncer configuration](https://docs.crowdsec.net/u/bouncers/firewall/) for managed and set-only modes. [Issue #38](https://github.com/wolffcatskyy/crowdsec-blocklist-import/issues/38) reports a local Gitea instance losing access to GitHub after GitHub IPs were imported as bans.
