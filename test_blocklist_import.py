@@ -855,6 +855,168 @@ class TestAllowlist:
 # ===========================================================================
 
 
+class TestAllowlistCidrSubtraction:
+    """Allowlisted addresses are subtracted from blocklisted CIDRs (#149)."""
+
+    @staticmethod
+    def _size(cidrs):
+        return sum(ipaddress.ip_network(c).num_addresses for c in cidrs)
+
+    @staticmethod
+    def _make_allowlist(*entries):
+        al = Allowlist()
+        al.add_entries(list(entries))
+        return al
+
+    @pytest.mark.parametrize("entry", ["192.0.2.42", "192.0.2.42/32"])
+    def test_ipv4_host_splits_network(self, entry):
+        remaining = self._make_allowlist(entry).exclude("192.0.2.0/24")
+        assert remaining == [
+            "192.0.2.0/27", "192.0.2.32/29", "192.0.2.40/31", "192.0.2.43/32",
+            "192.0.2.44/30", "192.0.2.48/28", "192.0.2.64/26", "192.0.2.128/25",
+        ]
+        assert self._size(remaining) == 255
+        assert not any(
+            ipaddress.ip_address("192.0.2.42") in ipaddress.ip_network(c) for c in remaining
+        )
+
+    @pytest.mark.parametrize("entry", ["2001:db8::1", "2001:db8::1/128", "2001:DB8::1"])
+    def test_ipv6_host_splits_network_without_enumeration(self, entry):
+        # A /32 holds 2**96 addresses: enumerating them would never finish.
+        remaining = self._make_allowlist(entry).exclude("2001:db8::/32")
+        assert len(remaining) == 96
+        assert self._size(remaining) == 2 ** 96 - 1
+        assert remaining == self._make_allowlist("2001:db8::1/128").exclude("2001:db8::/32")
+
+    def test_bare_ip_and_host_prefix_identical(self):
+        cidrs = ["192.0.2.0/24", "192.0.2.42", "198.51.100.0/24", "2001:db8::/48", "2001:db8::1"]
+        bare = self._make_allowlist("192.0.2.42", "2001:db8::1")
+        prefixed = self._make_allowlist("192.0.2.42/32", "2001:db8::1/128")
+        for cidr in cidrs:
+            assert bare.exclude(cidr) == prefixed.exclude(cidr)
+            assert bare.contains(cidr) == prefixed.contains(cidr)
+
+    def test_partial_network_overlap(self):
+        remaining = self._make_allowlist("192.0.2.128/25").exclude("192.0.2.0/24")
+        assert remaining == ["192.0.2.0/25"]
+
+    @pytest.mark.parametrize("cidr", ["192.0.2.0/24", "192.0.2.64/26", "2001:db8:1::/48"])
+    def test_fully_allowlisted_network_skipped(self, cidr):
+        al = self._make_allowlist("192.0.2.0/23", "2001:db8::/32")
+        assert al.exclude(cidr) == []
+        assert al.contains(cidr) is True
+
+    @pytest.mark.parametrize("cidr", ["198.51.100.0/24", "198.51.100.7", "2001:db9::/32"])
+    def test_non_overlapping_unchanged(self, cidr):
+        al = self._make_allowlist("192.0.2.42", "192.0.2.0/25", "2001:db8::/32")
+        assert al.exclude(cidr) == [cidr]
+        assert al.contains(cidr) is False
+
+    def test_multiple_and_overlapping_entries(self):
+        al = self._make_allowlist(
+            "192.0.2.0/26", "192.0.2.10", "192.0.2.32/27", "192.0.2.200", "192.0.2.201/32",
+        )
+        remaining = al.exclude("192.0.2.0/24")
+        assert remaining == [
+            "192.0.2.64/26", "192.0.2.128/26", "192.0.2.192/29", "192.0.2.202/31",
+            "192.0.2.204/30", "192.0.2.208/28", "192.0.2.224/27",
+        ]
+        assert self._size(remaining) == 256 - 64 - 2
+
+    def test_contains_partial_overlap_is_false(self):
+        al = self._make_allowlist("192.0.2.42/32")
+        assert al.contains("192.0.2.0/24") is False
+        assert al.contains("192.0.2.42") is True
+
+    def test_individual_ip_inside_blocklisted_ip_unchanged(self):
+        al = self._make_allowlist("192.0.2.0/24")
+        assert al.exclude("192.0.2.1") == []
+        assert al.exclude("192.0.3.1") == ["192.0.3.1"]
+
+    def _fetch(self, lines, allowlist, expiring=(), non_expiring=()):
+        resp = Mock()
+        resp.status_code = 200
+        resp.raise_for_status = Mock()
+        resp.iter_lines.return_value = [line.encode("utf-8") for line in lines]
+        session = MagicMock()
+        session.get.return_value = resp
+        source = BlocklistSource(name="TestSource", url="http://example.com/list.txt",
+                                 enabled_key="enable_ipsum")
+        return fetch_blocklist(session, source, Config(), set(), list(non_expiring),
+                               list(expiring), allowlist, ImportStats(),
+                               logging.getLogger("test"))
+
+    @pytest.mark.parametrize("entry", ["192.0.2.42", "192.0.2.42/32"])
+    def test_fetch_splits_new_decisions(self, entry):
+        new_ips, refresh_ips, result = self._fetch(
+            ["192.0.2.0/24", "198.51.100.0/24"], self._make_allowlist(entry),
+        )
+        assert refresh_ips == []
+        assert len(new_ips) == 9
+        assert "198.51.100.0/24" in new_ips
+        assert self._size(new_ips) == 255 + 256
+        assert result.new_unique_ip_count == 9
+        assert result.entry_count == 2
+
+    def test_fetch_splits_refreshed_decisions(self):
+        al = self._make_allowlist("192.0.2.128/25")
+        new_ips, refresh_ips, _ = self._fetch(
+            ["192.0.2.0/24", "198.51.100.0/24"], al,
+            expiring=["192.0.2.0/25", "198.51.100.0/24"],
+        )
+        assert new_ips == []
+        assert refresh_ips == ["192.0.2.0/25", "198.51.100.0/24"]
+
+    def test_fetch_split_parts_deduplicated_against_existing(self):
+        al = self._make_allowlist("192.0.2.128/25")
+        new_ips, refresh_ips, result = self._fetch(
+            ["192.0.2.0/24"], al, non_expiring=["192.0.2.0/25"],
+        )
+        assert new_ips == refresh_ips == []
+        assert result.new_unique_ip_count == 0
+
+    def test_fetch_fully_allowlisted_network_dropped(self):
+        new_ips, refresh_ips, _ = self._fetch(
+            ["192.0.2.0/25", "192.0.2.42", "198.51.100.1"], self._make_allowlist("192.0.2.0/24"),
+            expiring=["192.0.2.0/25"],
+        )
+        assert new_ips == ["198.51.100.1"]
+        assert refresh_ips == []
+
+    def test_max_decisions_counts_split_networks(self, monkeypatch):
+        cfg = Config()
+        cfg.machine_id = "testmachine"
+        cfg.machine_password = "testpass"
+        cfg.dry_run = False
+        cfg.telemetry_enabled = False
+        cfg.metrics_enabled = False
+        cfg.heartbeat_interval = 0
+        cfg.allow_list = ["192.0.2.42"]
+        cfg.allowlist_github = False
+        cfg.max_decisions = 5
+        session = MagicMock()
+        session.get.return_value.status_code = 200
+        session.get.return_value.iter_lines.return_value = [b"192.0.2.0/24", b"198.51.100.1"]
+        lapi = MagicMock()
+        lapi.health_check.return_value = True
+        lapi.can_write.return_value = True
+        lapi.get_existing_ips.return_value = []
+        lapi.add_decisions.side_effect = lambda ips, **kw: (len(ips), 0)
+        source = BlocklistSource(name="TestSource", url="http://example.com/list.txt",
+                                 enabled_key="enable_ipsum")
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        monkeypatch.setattr(bi, "create_http_session", lambda *a, **kw: session)
+        monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
+        monkeypatch.setattr(bi, "get_metrics", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_telemetry", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_webhook", lambda *a, **kw: None)
+        stats = bi.run_import(cfg, logging.getLogger("test_allowlist_split_budget"))
+        imported = [ip for c in lapi.add_decisions.call_args_list for ip in c.kwargs["ips"]]
+        assert imported == ["192.0.2.0/27", "192.0.2.32/29", "192.0.2.40/31",
+                            "192.0.2.43/32", "192.0.2.44/30"]
+        assert stats.new_ips == 5
+
+
 class TestIsPrivateOrReserved:
     @pytest.mark.parametrize("ip_str,expected", [
         ("10.0.0.1", True),
@@ -3514,7 +3676,7 @@ class TestStructuredDedupAndConsolidation:
         monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
         monkeypatch.setattr(bi, "get_metrics", lambda: metrics)
         stats = bi.run_import(cfg, logging.getLogger("test_network_coverage"))
-        assert self._calls(lapi)[0]["ips"] == ["5.6.7.1", "9.8.7.0/24"]
+        assert self._calls(lapi)[0]["ips"] == ["5.6.7.0/25", "9.8.7.0/24"]
         assert stats.imported_ok == 2
         assert metrics.record_source_success.call_args.kwargs["new_ip_count"] == 2
         assert metrics.record_source_success.call_args.kwargs["entry_count"] == 4

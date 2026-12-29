@@ -1991,7 +1991,10 @@ class Allowlist:
 
     Supports both individual IPs and CIDR ranges. Uses Python's ipaddress
     module for proper containment checks. Individual IPs are stored in a set
-    for O(1) lookup; CIDR networks are checked via containment.
+    for O(1) lookup; CIDR networks are checked via containment. For
+    blocklisted CIDRs, an individual IP is treated exactly like its /32 or
+    /128 network, and allowlisted addresses are subtracted from the CIDR
+    (see ``exclude``).
 
     To keep performance reasonable, CIDR networks are stored in a sorted list
     and checked sequentially. For typical allowlist sizes (dozens to hundreds
@@ -2003,6 +2006,10 @@ class Allowlist:
         self._exact_ips: Set[str] = set()
         self._networks_v4: list[ipaddress.IPv4Network] = []
         self._networks_v6: list[ipaddress.IPv6Network] = []
+        # Individual IPs as host networks (/32, /128), so a blocklisted CIDR
+        # containing one can be split around it.
+        self._hosts_v4: list[ipaddress.IPv4Network] = []
+        self._hosts_v6: list[ipaddress.IPv6Network] = []
         self._logger = logger or logging.getLogger("blocklist-import")
 
     @property
@@ -2042,8 +2049,14 @@ class Allowlist:
                     self.networks_v6.append(network)
             else:
                 # Validate it's a real IP, then store as string for fast lookup
-                ipaddress.ip_address(entry)
-                self.exact_ips.add(entry)
+                ip = ipaddress.ip_address(entry)
+                if str(ip) not in self.exact_ips:
+                    host = ipaddress.ip_network(ip)
+                    if isinstance(host, ipaddress.IPv4Network):
+                        self._hosts_v4.append(host)
+                    else:
+                        self._hosts_v6.append(host)
+                self.exact_ips.add(str(ip))
         except (ValueError, TypeError) as e:
             self._logger.warning(f"Invalid allowlist entry '{entry}': {e}")
 
@@ -2054,11 +2067,12 @@ class Allowlist:
 
     def contains(self, ip_str: str) -> bool:
         """
-        Check if an IP address or CIDR is in the allowlist.
+        Check if an IP address or CIDR is entirely in the allowlist.
 
         For individual IPs: checks exact match and CIDR containment.
-        For CIDR ranges from blocklists: checks if the range overlaps with
-        any allowlisted network.
+        For CIDR ranges from blocklists: checks whether every address in the
+        range is allowlisted. Use ``exclude`` to keep the rest of a range
+        that is only partly allowlisted.
 
         Args:
             ip_str: An IP address or CIDR string to check.
@@ -2066,37 +2080,58 @@ class Allowlist:
         Returns:
             True if the IP/CIDR should be allowlisted (skipped).
         """
+        return not self.exclude(ip_str)
+
+    def exclude(self, ip_str: str) -> list[str]:
+        """
+        Remove allowlisted addresses from a blocklisted IP or CIDR.
+
+        Individual allowlisted IPs and their /32 or /128 notation give the
+        same result. Addresses are never enumerated: networks are split with
+        ``ipaddress.address_exclude`` and merged back into the fewest CIDRs.
+
+        Args:
+            ip_str: An IP address or CIDR string from a blocklist.
+
+        Returns:
+            ``[ip_str]`` unchanged when nothing in it is allowlisted, ``[]``
+            when all of it is, otherwise the remaining CIDRs.
+        """
         # Fast path: exact string match
         if ip_str in self.exact_ips:
-            return True
+            return []
 
         try:
-            if "/" in ip_str:
-                # It's a CIDR from a blocklist - check overlap with allowlisted networks
-                network = ipaddress.ip_network(ip_str, strict=False)
-                if isinstance(network, ipaddress.IPv4Network):
-                    for allowed_net in self.networks_v4:
-                        if network.overlaps(allowed_net):
-                            return True
-                else:
-                    for allowed_net in self.networks_v6:
-                        if network.overlaps(allowed_net):
-                            return True
-            else:
-                # It's a single IP - check containment in allowlisted networks
+            if "/" not in ip_str:
                 ip = ipaddress.ip_address(ip_str)
-                if isinstance(ip, ipaddress.IPv4Address):
-                    for network in self.networks_v4:
-                        if ip in network:
-                            return True
-                else:
-                    for network in self.networks_v6:
-                        if ip in network:
-                            return True
-        except (ValueError, TypeError):
-            pass
+                if str(ip) in self.exact_ips:
+                    return []
+                networks = self.networks_v4 if ip.version == 4 else self.networks_v6
+                return [] if any(ip in network for network in networks) else [ip_str]
 
-        return False
+            network = ipaddress.ip_network(ip_str, strict=False)
+        except (ValueError, TypeError):
+            return [ip_str]
+
+        if isinstance(network, ipaddress.IPv4Network):
+            candidates = chain(self.networks_v4, self._hosts_v4)
+        else:
+            candidates = chain(self.networks_v6, self._hosts_v6)
+        allowed = [a for a in candidates if a.overlaps(network)]
+        if not allowed:
+            return [ip_str]
+
+        remaining = [network]
+        for allowed_net in ipaddress.collapse_addresses(allowed):
+            split = []
+            for net in remaining:
+                if not net.overlaps(allowed_net):
+                    split.append(net)
+                elif not net.subnet_of(allowed_net):
+                    # Overlapping networks nest, so allowed_net is inside net.
+                    split.extend(net.address_exclude(allowed_net))
+            remaining = split
+        return [str(net) for net in ipaddress.collapse_addresses(remaining)]
 
     def fetch_github_ranges(self, session: Optional[requests.Session] = None) -> int:
         """
@@ -2502,6 +2537,7 @@ def fetch_blocklist(
         total_raw_ip_cnt = 0
         total_imported_unique_ip_cnt = 0
         ignored_white_listed_ip_cnt = 0
+        split_white_listed_ip_cnt = 0
         refreshed_ip_cnt = 0
         parse_errors: dict[str, int] = {}
         decision_duration = parse_duration(config.decision_duration)
@@ -2525,29 +2561,27 @@ def fetch_blocklist(
                 else:
                     line = raw_line
 
-                for ip in extract_ips_from_line(line, parse_errors, source):
+                for entry in extract_ips_from_line(line, parse_errors, source):
                     total_raw_ip_cnt += 1
-                    if ip not in non_expiring_seen_ips:
-                        non_expiring_seen_ips.add(ip)
-                        seen_ips.add((ip, decision_duration))
-                        if ip in expiring_known_ips_set:
-                            refreshed_ip_cnt += 1
-                            total_imported_unique_ip_cnt += 1
-                            refresh_ips.append(ip)
-                        else:
-                            total_imported_unique_ip_cnt += 1
-                            new_ips.append(ip)
-
-        logger.debug("Applying allow-list to new IPs...")
-        allowed_new_ips = [ip for ip in new_ips if not allowlist.contains(ip)]
-
-        logger.debug("Applying allow-list to refreshed IPs...")
-        allowed_refresh_ips = [ip for ip in refresh_ips if not allowlist.contains(ip)]
-
-        ignored_white_listed_ip_cnt = len(refresh_ips) - len(allowed_refresh_ips) + len(new_ips) - len(allowed_new_ips)
-
-        refresh_ips = allowed_refresh_ips
-        new_ips = allowed_new_ips
+                    # Apply the allow-list before deduplication, so the CIDRs
+                    # left after splitting are matched against existing
+                    # decisions and are counted as new or refreshed.
+                    allowed_entries = allowlist.exclude(entry)
+                    if not allowed_entries:
+                        ignored_white_listed_ip_cnt += 1
+                    elif allowed_entries != [entry]:
+                        split_white_listed_ip_cnt += 1
+                    for ip in allowed_entries:
+                        if ip not in non_expiring_seen_ips:
+                            non_expiring_seen_ips.add(ip)
+                            seen_ips.add((ip, decision_duration))
+                            if ip in expiring_known_ips_set:
+                                refreshed_ip_cnt += 1
+                                total_imported_unique_ip_cnt += 1
+                                refresh_ips.append(ip)
+                            else:
+                                total_imported_unique_ip_cnt += 1
+                                new_ips.append(ip)
 
         new_ip_cnt = len(new_ips)
 
@@ -2566,6 +2600,8 @@ def fetch_blocklist(
 
         error_cnt = f", {nb_errors} parse errors" if nb_errors > 0 else ""
         ignored_ips = f"{ignored_white_listed_ip_cnt} ignored IPs (allow-list), " if ignored_white_listed_ip_cnt > 0 else ""
+        if split_white_listed_ip_cnt > 0:
+            ignored_ips += f"{split_white_listed_ip_cnt} networks split (allow-list), "
         duration = time.time() - t0
 
         logger.debug(
