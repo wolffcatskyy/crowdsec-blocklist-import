@@ -1226,6 +1226,8 @@ class Config:
 
     # Provider allowlists
     allowlist_github: bool = False
+    # Honor CrowdSec's own allowlists (cscli allowlists), fetched from LAPI
+    allowlist_crowdsec: bool = True
 
     # Alert consolidation (reduce CrowdSec console alert count)
     consolidate_alerts: bool = False
@@ -1383,6 +1385,7 @@ class Config:
             ),
             allow_list=[x.strip() for x in os.getenv("ALLOWLIST", "").split(",") if x.strip()],
             allowlist_github=get_bool("ALLOWLIST_GITHUB", False),
+            allowlist_crowdsec=get_bool("ALLOWLIST_CROWDSEC", True),
             custom_block_lists=[x.strip() for x in os.getenv("CUSTOM_BLOCKLISTS", "").split(",") if x.strip()],
             feeds_file=os.getenv("FEEDS_FILE", "").strip(),
             refresh_period_frequent_mn=int(os.getenv("REFRESH_PERIOD_FREQUENT_MN", "90")),
@@ -2993,6 +2996,47 @@ class CrowdSecLAPI:
         """Check if we have credentials for write operations."""
         return self.agent_tls_enabled or bool(self.machine_id and self.machine_password)
 
+    def get_allowlist_entries(self) -> Optional[list[str]]:
+        """
+        Get every active entry of CrowdSec's own allowlists.
+
+        LAPI leaves out expired entries. A LAPI without allowlist support
+        (CrowdSec older than 1.6.8) answers 404, which counts as no entries.
+
+        Returns:
+            The IPs and CIDRs, or None if they could not be retrieved.
+        """
+        headers = self._get_machine_headers()
+        if not headers:
+            return None
+
+        try:
+            response = self.session.get(
+                f"{self.base_url}/v1/allowlists",
+                headers=headers,
+                params={"with_content": "true"},
+                timeout=30,
+            )
+            if response.status_code == 404:
+                self.logger.info("This CrowdSec version has no allowlists")
+                return []
+            if response.status_code != 200:
+                self.logger.error(
+                    f"CrowdSec allowlist request failed: {response.status_code} "
+                    f"{response.text[:200]}"
+                )
+                return None
+            return [
+                item["value"]
+                for allowlist in response.json() or []
+                for item in allowlist.get("items") or []
+            ]
+        except requests.RequestException as e:
+            self.logger.error(f"CrowdSec allowlist request failed: {e}")
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            self.logger.error(f"Unexpected CrowdSec allowlist response: {e}")
+        return None
+
     def get_existing_ips(self) -> list[tuple[str, timedelta]]:
         """
         Get all existing decision IPs from CrowdSec.
@@ -3428,6 +3472,23 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
         lapi.send_usage_metrics()
         logger.info("Connected to CrowdSec LAPI")
 
+    # Merge CrowdSec's own allowlists. LAPI does not check them for alerts that
+    # already carry decisions, so the importer has to.
+    if config.allowlist_crowdsec and lapi.can_write():
+        entries = lapi.get_allowlist_entries()
+        if entries is None:
+            if not config.dry_run:
+                logger.error(
+                    "Could not read CrowdSec allowlists; nothing imported, to avoid "
+                    "banning allowlisted addresses. Set ALLOWLIST_CROWDSEC=false "
+                    "to import without them."
+                )
+                return stats
+            logger.warning("Dry run continues without CrowdSec allowlists")
+        else:
+            allowlist.add_entries(entries)
+            logger.info(f"Allowlist: {len(entries)} entries loaded from CrowdSec")
+
     # Get existing decisions to avoid duplicates. Keep only the count and
     # the deduplication set; holding the returned list as well would keep
     # a second full copy of every tuple alive for the whole run.
@@ -3589,7 +3650,8 @@ def run_import(config: Config, logger: logging.Logger) -> ImportStats:
             refreshed_ips = []
             non_expiring_preset_seen = set(non_expiring_known_ips)
             expiring_preset_known = set(expiring_known_ips_list)
-            for ip in source.preset_values:
+            preset_ips = [ip for value in source.preset_values for ip in allowlist.exclude(value)]
+            for ip in preset_ips:
                 if ip in non_expiring_preset_seen:
                     continue
                 non_expiring_preset_seen.add(ip)

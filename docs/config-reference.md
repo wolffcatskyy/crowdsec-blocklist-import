@@ -106,6 +106,7 @@ Configure IP addresses and networks to exclude from blocklist imports.
 |----------|-------------|---------|
 | ALLOWLIST | Comma-separated IPv4/IPv6 addresses and CIDR ranges | `140.82.112.0/20,8.8.8.8,2001:4860:4860::8888` |
 | ALLOWLIST_GITHUB | Automatically fetch and apply GitHub IP ranges | `true`, `false` |
+| ALLOWLIST_CROWDSEC | Apply CrowdSec's own allowlists, read from LAPI each run (default `true`). If they cannot be read, nothing is imported | `true`, `false` |
 
 ### Notes on Allowlists
 

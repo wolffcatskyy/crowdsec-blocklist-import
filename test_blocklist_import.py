@@ -1017,6 +1017,94 @@ class TestAllowlistCidrSubtraction:
         assert stats.new_ips == 5
 
 
+class TestCrowdSecAllowlists:
+    """CrowdSec's own allowlists are read from LAPI and applied (#150)."""
+
+    @staticmethod
+    def _client(status, body=None, error=None):
+        lapi = bi.CrowdSecLAPI("http://lapi", "", "m", "p", logging.getLogger("test"))
+        lapi._get_machine_headers = lambda: {"Authorization": "Bearer x"}
+        response = Mock(status_code=status, text="")
+        response.json.return_value = body
+        lapi.session = MagicMock()
+        lapi.session.get.return_value = response
+        lapi.session.get.side_effect = error
+        return lapi
+
+    def test_entries_from_every_list(self):
+        lapi = self._client(200, [
+            {"name": "a", "items": [{"value": "192.0.2.1"}, {"value": "2001:db8::/32"}]},
+            {"name": "b", "items": [{"value": "198.51.100.0/24"}]},
+            {"name": "empty"},
+        ])
+        assert lapi.get_allowlist_entries() == ["192.0.2.1", "2001:db8::/32", "198.51.100.0/24"]
+        assert lapi.session.get.call_args.kwargs["params"] == {"with_content": "true"}
+
+    def test_old_crowdsec_has_no_entries(self):
+        assert self._client(404).get_allowlist_entries() == []
+
+    @pytest.mark.parametrize("status,body", [(403, None), (500, None), (200, {"message": "x"})])
+    def test_failure_is_not_an_empty_list(self, status, body):
+        assert self._client(status, body).get_allowlist_entries() is None
+
+    def test_connection_error(self):
+        lapi = self._client(200, error=bi.requests.ConnectionError("down"))
+        assert lapi.get_allowlist_entries() is None
+
+    def _run(self, monkeypatch, entries, enabled=True):
+        cfg = Config()
+        cfg.machine_id, cfg.machine_password, cfg.dry_run = "m", "p", False
+        cfg.telemetry_enabled = cfg.metrics_enabled = False
+        cfg.heartbeat_interval = 0
+        cfg.allowlist_crowdsec = enabled
+        session = MagicMock()
+        session.get.return_value.status_code = 200
+        session.get.return_value.iter_lines.return_value = [b"198.51.100.1", b"198.51.100.2"]
+        lapi = MagicMock()
+        lapi.health_check.return_value = True
+        lapi.can_write.return_value = True
+        lapi.get_existing_ips.return_value = []
+        lapi.get_allowlist_entries.return_value = entries
+        lapi.add_decisions.side_effect = lambda ips, **kw: (len(ips), 0)
+        source = BlocklistSource(name="TestSource", url="http://example.com/list.txt",
+                                 enabled_key="enable_ipsum")
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        monkeypatch.setattr(bi, "create_http_session", lambda *a, **kw: session)
+        monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
+        monkeypatch.setattr(bi, "get_metrics", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_telemetry", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_webhook", lambda *a, **kw: None)
+        bi.run_import(cfg, logging.getLogger("test_crowdsec_allowlists"))
+        return [ip for c in lapi.add_decisions.call_args_list for ip in c.kwargs["ips"]]
+
+    def test_allowlisted_address_not_imported(self, monkeypatch):
+        assert self._run(monkeypatch, ["198.51.100.1"]) == ["198.51.100.2"]
+
+    def test_preset_addresses_are_filtered(self, monkeypatch):
+        source = BlocklistSource(name="Static", preset_values=["198.51.100.0/31", "198.51.100.9"])
+        cfg = Config()
+        cfg.machine_id, cfg.machine_password, cfg.dry_run = "m", "p", False
+        cfg.telemetry_enabled = cfg.metrics_enabled = False
+        cfg.heartbeat_interval = 0
+        lapi = MagicMock()
+        lapi.get_existing_ips.return_value = []
+        lapi.get_allowlist_entries.return_value = ["198.51.100.1", "198.51.100.9"]
+        lapi.add_decisions.side_effect = lambda ips, **kw: (len(ips), 0)
+        monkeypatch.setattr(bi, "BLOCKLIST_SOURCES", [source])
+        monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
+        monkeypatch.setattr(bi, "get_metrics", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_telemetry", lambda *a, **kw: None)
+        monkeypatch.setattr(bi, "send_webhook", lambda *a, **kw: None)
+        bi.run_import(cfg, logging.getLogger("test_crowdsec_allowlists"))
+        assert [ip for c in lapi.add_decisions.call_args_list for ip in c.kwargs["ips"]] == ["198.51.100.0/32"]
+
+    def test_retrieval_failure_imports_nothing(self, monkeypatch):
+        assert self._run(monkeypatch, None) == []
+
+    def test_can_be_disabled(self, monkeypatch):
+        assert self._run(monkeypatch, None, enabled=False) == ["198.51.100.1", "198.51.100.2"]
+
+
 class TestIsPrivateOrReserved:
     @pytest.mark.parametrize("ip_str,expected", [
         ("10.0.0.1", True),
@@ -3544,7 +3632,7 @@ class TestStructuredDedupAndConsolidation:
 
     def _run(self, cfg, lapi, monkeypatch):
         monkeypatch.setattr(bi, "create_http_session", lambda *a, **kw: MagicMock())
-        monkeypatch.setattr(bi, "build_allowlist", lambda *a, **kw: MagicMock())
+        monkeypatch.setattr(bi, "build_allowlist", lambda *a, **kw: Allowlist())
         monkeypatch.setattr(bi, "get_metrics", lambda *a, **kw: None)
         monkeypatch.setattr(bi, "create_lapi_client_from_config", lambda *a, **kw: lapi)
         monkeypatch.setattr(bi, "send_telemetry", lambda *a, **kw: None)
