@@ -72,7 +72,7 @@ can also override per feed in its own config (`feed_scoring.feeds`).
 | 55 | blocklist-de-apache, blocklist-de-mail |
 | 50 | shodan-scanners, maltrail-scanners, static-scanner-ips-censys |
 | 35 | vxvault, firehol-level3, stopforumspam |
-| 25 | tor-exit-nodes, tor-dan-me-uk |
+| 25 | tor-exit-nodes, tor-dan-me-uk, tor-ipv6-internetdata |
 
 ## Consumers
 
