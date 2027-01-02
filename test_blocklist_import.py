@@ -3569,7 +3569,7 @@ class TestConfidenceTiers:
     tests pin the agreed tiers, not a measurement."""
 
     def test_tor_exits_in_20_30(self):
-        for slug in ("tor-exit-nodes", "tor-dan-me-uk"):
+        for slug in ("tor-exit-nodes", "tor-dan-me-uk", "tor-ipv6-internetdata"):
             assert 20 <= bi.FEED_CONFIDENCE_DEFAULTS[slug] <= 30
 
     def test_curated_c2_in_90_95(self):

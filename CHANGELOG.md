@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com), and this 
 
 - **CrowdSec's own allowlists are honored** (#150) - Entries added with `cscli allowlists` are now read from LAPI at the start of each run and never imported. Previously the importer could re-create a ban right after allowlisting removed it. On by default; if the allowlists cannot be read, the run imports nothing. Set `ALLOWLIST_CROWDSEC=false` to turn it off.
 
+- **IPv6 Tor exits** - `ENABLE_TOR` now also imports InternetData's list of them, which the Tor Project's list leaves out. CC BY-SA 4.0, credit InternetData on redistribution.
+
 ### Fixed
 
 - **Allowlisted IPs are subtracted from blocklisted ranges** (#149) - An allowlisted IP inside a blocklisted CIDR used to be blocked anyway when written as a bare IP, while its `/32` form dropped the whole CIDR. Both notations now give the same result: allowlisted addresses and subnets are removed from overlapping CIDRs, and the rest is imported as the fewest CIDRs (`192.0.2.0/24` minus `192.0.2.42` becomes 8 CIDRs covering 255 addresses), for IPv4 and IPv6 and for new and refreshed decisions. Each remaining CIDR counts as one decision toward `MAX_DECISIONS`.

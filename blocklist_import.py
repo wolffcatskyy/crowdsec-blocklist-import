@@ -419,6 +419,15 @@ BLOCKLIST_SOURCES: list[BlocklistSource] = [
         rate_limited=True,
         min_interval_seconds=1800,
     ),
+    BlocklistSource(
+        name="Tor IPv6 (InternetData)",
+        license="CC BY-SA 4.0 (InternetData)",
+        attribution_required=True,
+        commercial_ok=True,
+        license_note="The IPv6 exits, which the Tor Project's list leaves out; credit InternetData on redistribution",
+        url="https://github.com/internetdata/tor-ip-database/releases/latest/download/tor-exit-ipv6.txt",
+        enabled_key="enable_tor",
+    ),
     # Scanners
     BlocklistSource(
         name="Shodan scanners",
@@ -751,6 +760,7 @@ FEED_CONFIDENCE_DEFAULTS: dict[str, int] = {
     "stopforumspam": 35,
     "tor-exit-nodes": 25,
     "tor-dan-me-uk": 25,
+    "tor-ipv6-internetdata": 25,
 }
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
